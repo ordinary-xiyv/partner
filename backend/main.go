@@ -90,6 +90,10 @@ func buildRouter() *gin.Engine {
 	ready := auth.Group("")
 	ready.Use(partner.PartnerReady())
 	ready.GET("/users", partner.PartnerUsersAPI)
+	ready.GET("/quota", partner.PartnerQuotaAPI)
+	ready.GET("/quota/transactions", partner.PartnerQuotaTransactionsAPI)
+	ready.GET("/users/:id/quota", partner.PartnerUserQuotaAPI)
+	ready.POST("/users/:id/allocations", partner.PartnerAllocateAPI)
 	// models 必须排在 /logs 之前：gin 的路由树里 "/logs/models" 是独立静态段，
 	// 但先注册更保险，避免后续有人给 /logs 加 /:id 这类参数路由时把它吃掉。
 	ready.GET("/logs/models", partner.PartnerLogModelsAPI)
@@ -192,6 +196,9 @@ func main() {
 	}
 	model.DB = db
 	model.LOG_DB = db
+	if err := partner.ConfigureQuotaCache(os.Getenv("REDIS_CONN_STRING")); err != nil {
+		log.Fatalf("quota cache configuration failed: %v", err)
+	}
 	common.PublicModelNameMapper = common.PublicNameForModelID
 	sqlDB, err := db.DB()
 	if err != nil {

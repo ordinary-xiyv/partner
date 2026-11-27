@@ -300,6 +300,40 @@ export async function fetchOverviewTrend(): Promise<TrendPoint[]> {
 }
 
 // ── 客户管理 ─────────────────────────────────────────────────
+export interface QuotaPool { merchant_id: number; available_quota: number }
+export interface QuotaAllocation {
+  id: number; operation_id: string; merchant_id: number; user_id: number;
+  kind: 'funding_add' | 'funding_deduct' | 'allocation'; remark: string;
+  amount_quota: number; merchant_balance_before: number; merchant_balance_after: number;
+  user_balance_before: number; user_balance_after: number; created_at: string;
+}
+export interface QuotaTransaction extends Omit<QuotaAllocation, 'user_id' | 'user_balance_before' | 'user_balance_after'> {
+  user_id: number | null;
+  user_balance_before: number | null;
+  user_balance_after: number | null;
+}
+
+export async function fetchQuotaPool(): Promise<QuotaPool> {
+  if (USE_MOCK) return delay({ merchant_id: 2, available_quota: 50000000 });
+  return request<QuotaPool>({ url: EP.dealer.quotaPool });
+}
+
+export async function allocateCustomer(userId: number, payload: { operation_id: string; amount_quota: number; remark: string }): Promise<QuotaAllocation> {
+  if (USE_MOCK) throw new Error('模拟模式不支持真实额度划拨');
+  return request<QuotaAllocation>({ url: fillPath(EP.dealer.customerAllocation, { id: userId }), method: 'POST', data: payload });
+}
+
+export async function fetchCustomerBalance(userId: number): Promise<number> {
+  if (USE_MOCK) return delay(0);
+  const result = await request<{ user_id: number; quota: number }>({ url: fillPath(EP.dealer.customerBalance, { id: userId }) });
+  return result.quota;
+}
+
+export async function fetchQuotaTransactions(page = 1): Promise<{ items: QuotaTransaction[]; total: number }> {
+  if (USE_MOCK) return delay({ items: [], total: 0 });
+  return request<{ items: QuotaTransaction[]; total: number }>({ url: EP.dealer.quotaTransactions, params: { page, page_size: 20 } });
+}
+
 /**
  * 客户端可排的列。
  *

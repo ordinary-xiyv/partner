@@ -53,6 +53,16 @@
 
 ## 启动
 
+### 商户总池划拨配置
+
+启用“我的客户 → 划拨额度”前，先在共用 PostgreSQL 执行主项目的 `migrations/versions/202611270001_distribution_merchant_quota_pool.up.sql`。该脚本只建立商户账户和交易表，不改历史用户余额。平台管理员随后在主站 admin 为商户入池。
+
+在伙伴后端 `.env` 设置 `REDIS_CONN_STRING`，必须与 user 后端连接同一个 Redis 地址及 DB 索引（可从现有 user 后端配置复制；容器连宿主机可用 `host.docker.internal`）。伙伴后端直接在共用 PostgreSQL 内完成划拨事务，提交后删除 `user:<用户ID>` 缓存键；Redis 未配置或不可用时，划拨返回 503，其他只读功能仍可用。修改配置后重建伙伴后端即可，不需要在 user 后端配置划拨密钥或内部 API 地址。
+
+参与用户额度变更的 user-api 和 API 网关均须关闭 `BATCH_UPDATE_ENABLED`；主项目拆分部署的 Compose 模板已设为 `false`。如果仍有服务启用批量额度更新，未落库消费会让划拨时记录的用户余额快照失准，应先统一关闭再开放划拨入口。
+
+伙伴后端通过登录会话确定商户 ID，同事务锁定商户池和用户，扣池、加用户余额、写正式交易及审计。相同交易号重试不会重复扣池或到账；如果提交后 Redis 缓存删除失败，保留原交易号重试即可重新清缓存。
+
 在 `~/partner/deploy` 中执行：
 
 ```bash

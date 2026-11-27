@@ -37,6 +37,10 @@ export const EP = {
 
     // 客户管理 —— 列表真实存在；写操作后端未实现
     customers: '/api/partner/users',
+    quotaPool: '/api/partner/quota',
+    quotaTransactions: '/api/partner/quota/transactions',
+    customerAllocation: '/api/partner/users/:id/allocations',
+    customerBalance: '/api/partner/users/:id/quota',
     /*
      * 新建客户。
      *
