@@ -162,12 +162,13 @@ func allocatePartnerUser(req partnerAllocationRequest) (*partnerAllocationTransa
 		}
 		var user struct {
 			ID         int64
+			Username   string
 			MerchantID *int64
 			Role       int
 			Status     int
 			Quota      int64
 		}
-		if err := tx.Table("users").Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, merchant_id, role, status, quota").Where("id = ? AND deleted_at IS NULL", req.UserID).Take(&user).Error; err != nil {
+		if err := tx.Table("users").Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, username, merchant_id, role, status, quota").Where("id = ? AND deleted_at IS NULL", req.UserID).Take(&user).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errAllocationUserNotEligible
 			}
@@ -205,6 +206,16 @@ func allocatePartnerUser(req partnerAllocationRequest) (*partnerAllocationTransa
 		}
 		record := &partnerAllocationTransaction{OperationID: req.OperationID, RequestFingerprint: fingerprint[:], MerchantID: req.MerchantID, UserID: &req.UserID, Kind: "allocation", AmountQuota: req.AmountQuota, MerchantDelta: -req.AmountQuota, MerchantBalanceBefore: account.AvailableQuota, MerchantBalanceAfter: poolAfter, UserBalanceBefore: &userBefore, UserBalanceAfter: &userAfter, OperatorType: "partner", OperatorID: req.MerchantID, Remark: req.Remark}
 		if err := tx.Create(record).Error; err != nil {
+			return err
+		}
+		// The user-facing manage log shares the allocation transaction and operation ID.
+		// All extra allocation context stays in content; the logs schema is unchanged.
+		content := fmt.Sprintf("分销商户额度划拨到账；交易号：%s；商户：%s (#%d)；原因：%s", req.OperationID, merchant.MerchantCode, req.MerchantID, req.Remark)
+		if err := tx.Table("logs").Create(map[string]any{
+			"user_id": req.UserID, "username": user.Username, "created_at": time.Now().Unix(),
+			"type": 3, "content": content, "quota": req.AmountQuota,
+			"balance": userAfter, "balance_valid": true,
+		}).Error; err != nil {
 			return err
 		}
 		detail, err := json.Marshal(map[string]any{"operation_id": req.OperationID, "merchant_id": req.MerchantID, "user_id": req.UserID, "amount_quota": req.AmountQuota, "merchant_balance_before": account.AvailableQuota, "merchant_balance_after": poolAfter, "user_balance_before": userBefore, "user_balance_after": userAfter, "remark": req.Remark, "source": "partner"})

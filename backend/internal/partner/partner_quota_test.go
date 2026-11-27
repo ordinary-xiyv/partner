@@ -35,11 +35,12 @@ func TestPartnerAllocationAtomicScopedAndIdempotent(t *testing.T) {
 	for _, ddl := range []string{
 		`CREATE TABLE lc_distribution_merchant_quota_accounts (merchant_id integer primary key, available_quota integer, updated_at datetime)`,
 		`CREATE TABLE lc_distribution_merchants (id integer primary key, merchant_code text, partner_login_enabled boolean)`,
-		`CREATE TABLE users (id integer primary key, merchant_id integer, role integer, status integer, quota integer, deleted_at datetime)`,
+		`CREATE TABLE users (id integer primary key, merchant_id integer, role integer, status integer, quota integer, username text, deleted_at datetime)`,
 		`CREATE TABLE lc_user_ext (user_id integer, account_type text, org_id integer)`,
 		`CREATE TABLE lc_org_members (user_id integer, org_id integer, status integer)`,
 		`CREATE TABLE lc_distribution_merchant_quota_transactions (id integer primary key autoincrement, operation_id text unique, request_fingerprint blob, merchant_id integer, user_id integer, kind text, amount_quota integer, merchant_delta integer, merchant_balance_before integer, merchant_balance_after integer, user_balance_before integer, user_balance_after integer, operator_type text, operator_id integer, remark text, created_at datetime)`,
 		`CREATE TABLE lc_audit_logs (id integer primary key autoincrement, user_id integer, username text, action text, resource text, resource_id text, detail text, ip text, user_agent text, created_at integer)`,
+		`CREATE TABLE logs (id integer primary key autoincrement, user_id integer, username text, created_at integer, type integer, content text, quota integer, balance integer, balance_valid boolean)`,
 	} {
 		if err := db.Exec(ddl).Error; err != nil {
 			t.Fatal(err)
@@ -92,6 +93,23 @@ func TestPartnerAllocationAtomicScopedAndIdempotent(t *testing.T) {
 	if err := db.Table("lc_audit_logs").Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("audit=%d: %v", count, err)
 	}
+	var userLog struct {
+		UserID       int64
+		Type         int
+		Content      string
+		Quota        int64
+		Balance      int64
+		BalanceValid bool
+	}
+	if err := db.Table("logs").Take(&userLog).Error; err != nil {
+		t.Fatalf("user log: %v", err)
+	}
+	if userLog.UserID != 10 || userLog.Type != 3 || userLog.Quota != 2000000 || userLog.Balance != 3000000 || !userLog.BalanceValid || !strings.Contains(userLog.Content, "alloc-1") || !strings.Contains(userLog.Content, "测试划拨") {
+		t.Fatalf("unexpected user log: %+v", userLog)
+	}
+	if err := db.Table("logs").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("user logs=%d: %v", count, err)
+	}
 	cache.invalidateErr = errors.New("redis down")
 	if _, err := allocatePartnerUser(partnerAllocationRequest{MerchantID: 2, UserID: 10, OperationID: "cache-fail", AmountQuota: 1000000, Remark: "cache"}); err == nil {
 		t.Fatal("expected cache invalidation failure")
@@ -115,6 +133,9 @@ func TestPartnerAllocationAtomicScopedAndIdempotent(t *testing.T) {
 	}
 	if balance != 2000000 || userQuota != 4000000 {
 		t.Fatalf("rollback pool=%d user=%d", balance, userQuota)
+	}
+	if err := db.Table("logs").Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("rollback left user logs=%d: %v", count, err)
 	}
 }
 
