@@ -111,12 +111,19 @@ export default function Usage() {
   /**
    * 客户下拉的候选列表。
    *
-   * 加载时机：**第一次展开下拉时**才查，不在进页面时就查。
+   * ★ 加载时机改过两次，这里是第三次，记下每一次的原因：
    *
-   * 为什么不在进页面时查：这个筛选大部分时候用不到，进页面就为一个
-   * 可能永远不打开的下拉多打一次接口没有意义；但也不能像第一版那样
-   * 「输入关键词才查」—— 那样第一次点开是空的，看着像坏了（见 queryCustomers 注释）。
-   * 折中是「展开时立即查一次，之后按关键词收窄」。
+   * 第一版「输入关键词才查」：第一次点开下拉是空的，只显示一句提示，
+   * 用户的第一反应是「下拉坏了 / 客户没加载出来」。
+   *
+   * 第二版「展开就加载全量」：点一下输入框就哗啦列出一整页客户。
+   * 问题在**用户还没想好搜谁**——他只是想看看这个筛选能不能用，
+   * 结果先接了 100 条和自己无关的名字，视线被拽走；而且每次首次展开
+   * 都要多打一轮接口（大商户要翻好几页）。
+   *
+   * 现在：**点击只聚焦，不展开、不取数；输入关键词才开始查**。
+   * 下拉里永远只有「和当前关键词相关」的结果，没有「默认全量」这个状态。
+   * 这样既不会出现空下拉（打字前下拉根本不出现），也不会把全库倒给用户。
    *
    * 只为当前一页（page_size=20）：「我的客户」页有完整的搜索 + 分页，
    * 这里要的是「快速定位某个人」，搜索框比把几百人塞进下拉有效得多。
@@ -126,6 +133,15 @@ export default function Usage() {
    */
   const [customerOptions, setCustomerOptions] = useState<{ label: string; value: number }[]>([]);
   const [customerSearching, setCustomerSearching] = useState(false);
+  /**
+   * 当前输入的关键词，以及下拉是否展开。
+   *
+   * 两个都要有：光有关键词无法阻止「点击时 antd 自己展开」，
+   * 光有 open 又无法在关键词清空时自动收起。`open` 受控是这里的关键，
+   * 见下面 Select 上的 onOpenChange 注释。
+   */
+  const [customerKeyword, setCustomerKeyword] = useState('');
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   /*
    * 注意类型是 [Dayjs, Dayjs] 而非 `| null`：默认值一定有，
    * RangePicker 清空时我们回落到默认区间（见 onChange），不会真的变成空。
@@ -282,26 +298,22 @@ export default function Usage() {
   /*
    * 客户下拉的取数。
    *
-   * ★ 这里改过一次，记下为什么：
-   *
-   * 第一版做成「输入关键词才查」，进页面不加载任何客户。结果是——
-   * 第一次点开下拉，`options` 是空数组，只显示一句「输入关键词搜索客户」，
-   * 用户的第一反应是「下拉坏了 / 客户没加载出来」。
-   * 而一旦搜过一次，那批结果就留在 state 里，第二次点开又能看到列表了。
-   * 于是同一个下拉出现两种表现，取决于「之前搜没搜过」，这是说不通的。
-   *
-   * 现在：**第一次展开就加载默认列表**，输入时才按键词收窄。
-   * 下拉打开永远有内容，打不打开都一样。
-   *
-   * 成本可控：page_size=20 只取一页，且 fetchCustomers 不带 withUsage 时
-   * 不会额外打 billing 接口（见 dealer.ts 里 backendHasUsage 那段）。
-   *
    * 走 fetchCustomers 而不是从日志结果里取客户：后者只能看到「有日志的人」，
    * 一个从没调用过的客户根本搜不出来；候选集还会跟着当前筛选漂移。
+   *
+   * 加载策略（第三次调整，历次原因见上面 customerOptions 的注释）：
+   * **只有输入了关键词才查**，空关键词一律不查、也不展开下拉。
    */
   const customerSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /**
    * 发起一次客户查询。
+   *
+   * ★ 关键词为空时直接清空候选并返回，不发请求。
+   *
+   * 这是本次改动的核心：清空输入框（或按退格把字删完）时，antd 会回调
+   * `onSearch('')`。如果不在这里拦住，就会重新拉一次全量列表 ——
+   * 下拉又变回「展示所有数据」，正是要消掉的那个行为。
+   * 清空候选的同时把下拉收起，避免留下一个空面板。
    *
    * 用「请求序号」丢弃迟到响应，而不是只清定时器：
    * 防抖只能保证在 300ms 内不重复发，挡不住**已经在飞**的旧请求。
@@ -309,35 +321,38 @@ export default function Usage() {
    * 如果 A 比 B 晚回来，列表会被 A 的结果覆盖，看到的就不是最新关键词的数据。
    */
   const customerReqSeq = useRef(0);
-  const queryCustomers = useCallback((keyword: string, immediate = false) => {
+  const queryCustomers = useCallback((raw: string) => {
     if (customerSearchTimer.current) clearTimeout(customerSearchTimer.current);
+    const keyword = raw.trim();
+    if (!keyword) {
+      /*
+       * 空关键词：作废在飞的请求（seq 自增），清空候选、收起下拉。
+       *
+       * 只 setCustomerOptions([]) 不 ++seq 是不够的 —— 之前那次搜索的响应
+       * 回来时 seq 仍然相等，会把刚清空的列表又填满。
+       */
+      customerReqSeq.current += 1;
+      setCustomerOptions([]);
+      setCustomerSearching(false);
+      setCustomerDropdownOpen(false);
+      return;
+    }
     const seq = ++customerReqSeq.current;
     setCustomerSearching(true);
     const run = () => {
       /*
-       * ★ 拉全量，不分页。
+       * ★ 翻页取全该关键词命中的全部客户，不截断。
        *
-       * 这是个**筛选下拉**，不是数据列表：用户指望点开就看到所有客户，
-       * 只给前 20 条等于把后面 87 个人藏起来了 —— 用户不会想到「还要往下滚」，
-       * 只会以为某些客户不存在。筛选器一旦让人怀疑数据不全，就不可信了。
+       * 关键词已经足够窄了（"zz" 能命中的通常没几个），但后端一次最多给 100 条
+       * （partner_users.go 里 `pageSize > 100 → 20` 静默回落，传大数反而不报错、
+       * 只拿到 20 条，比报错更难发现）。所以这里老老实实翻页。
        *
-       * 分页只有两种做法，这里都不能用：
-       *   · 前端无限滚动 —— Select 的下拉不是滚动容器，antd 不提供这个能力
-       *   · 后端分页 + 「加载更多」—— 筛选下拉里出现一个「加载更多」按钮很怪
-       *
-       * 所以翻页把全部客户取完。为什么每次仍只请求 100：
-       * 后端 partner_users.go 有 `if pageSize < 1 || pageSize > 100 { pageSize = 20 }`，
-       * 传 1000 会**静默回落到 20**，而不是报错 —— 直接传大数会得到一个看起来
-       * 成功、实际只拿到 20 条的结果，比报错更难发现。
-       *
-       * 数量级：商户 1 有 107 个客户 → 2 次请求。就算以后涨到几百人，
-       * 也只是多翻几页，且只在第一次展开下拉时发生一次（有 options 就不重查）。
+       * 上限 20 页（=2000 条）纯属防御：真到那个量级说明关键词没起筛选作用，
+       * 不能让一次输入把接口打几百遍。
        */
       const PAGE = 100;
       const loadAll = async (): Promise<{ label: string; value: number }[]> => {
         const all: { label: string; value: number }[] = [];
-        // 上限 20 页（=2000 人），纯属防御：真到那个量级，这个下拉本身就该改成
-        // 独立的选择弹窗了，不能让一次展开把接口打几百遍
         for (let p = 1; p <= 20; p++) {
           const res = await dealerApi.fetchCustomers({ keyword, page: p, page_size: PAGE });
           if (seq !== customerReqSeq.current) return all; // 期间有新查询，停止续拉
@@ -364,6 +379,15 @@ export default function Usage() {
         .then((options) => {
           if (seq !== customerReqSeq.current) return; // 迟到的旧响应，丢弃
           setCustomerOptions(options);
+          /*
+           * 有结果才展开下拉。
+           *
+           * 查询完再 setOpen(true) 而不是在 onSearch 里立刻展开：
+           * 立刻展开会让用户看到「加载中 → 没有匹配的客户」的闪烁，
+           * 敲到第三个字才命中时尤其难看。等结果回来再开，
+           * 面板里一出现就是有内容的。
+           */
+          if (options.length > 0) setCustomerDropdownOpen(true);
         })
         .catch(() => {
           if (seq === customerReqSeq.current) setCustomerOptions([]);
@@ -373,13 +397,10 @@ export default function Usage() {
         });
     };
     /*
-     * 首次加载不走防抖：用户点开下拉在等列表，多等 300ms 纯属白等。
-     * 只有「输入中」才防抖 —— 那时每敲一个字符都会触发，必须收。
+     * 一律防抖。这里已经没有「首次加载不等」的场景了 ——
+     * 空关键词直接返回，唯一的触发源是用户打字，每敲一个字符都会进来，
+     * 必须收。300ms 是打字停顿的手感阈值。
      */
-    if (immediate) {
-      run();
-      return;
-    }
     customerSearchTimer.current = setTimeout(run, 300);
   }, []);
 
@@ -389,19 +410,30 @@ export default function Usage() {
   }, []);
 
   /*
-   * 首次展开时加载默认列表（此时还没有任何关键词）。
+   * 受控展开 + 点击不展开。
    *
-   * 只在「还没有任何选项」时加载，避免每次点开都重打一次接口 ——
-   * 用户已经搜过、列表里有内容的情况下，再点开应当保持原样。
+   * ★ 这是「点 input 不弹下拉」的实现关键。
+   *
+   * antd 的 Select 默认行为：点一下输入框（或箭头）就 `open = true`，
+   * 列出一堆选项。用户要的是「点了只是让光标进去、能开始打字，
+   * 不要哗啦列出数据」。两种改法：
+   *
+   *   a) `open={false}` 死锁 —— 那搜出结果也展不开了。
+   *   b) 受控 `open`，展开只由「搜索出结果」这一个事件驱动。
+   *
+   * 这里用 b，而且做得比「按条件放行」更简单：**任何用户主动展开的请求一律拒绝**。
+   *
+   * 为什么不做成「有关键词就允许展开」：那会在用户点箭头时展开一批
+   * 上一次关键词的旧结果，而此刻输入框可能已经被清空 —— 看到的内容
+   * 和眼前的关键词对不上。唯一该展开的时刻是「新一轮搜索拿到了结果」，
+   * 那个时机由 queryCustomers 内部 setCustomerDropdownOpen(true) 控制。
+   *
+   * 所以这里只需要处理关闭：用户点外面 / 按 Esc / 选中后，正常收起。
    */
-  const handleCustomerDropdownOpen = useCallback(
-    (open: boolean) => {
-      if (!open) return;
-      if (customerOptions.length > 0) return;
-      queryCustomers('', true);
-    },
-    [customerOptions.length, queryCustomers],
-  );
+  const handleCustomerOpenChange = useCallback((open: boolean) => {
+    if (!open) setCustomerDropdownOpen(false);
+    // open === true 时什么都不做：受控组件的「不做」就是「不展开」
+  }, []);
 
   /*
    * 已选客户必须始终留在候选里，否则 Select 只能拿 value 去反查 label，
@@ -662,6 +694,23 @@ export default function Usage() {
               onChange={(v) => {
                 setCustomerFilter(v as number | undefined);
                 setPage(1);
+                /*
+                 * 选中后必须自己清掉关键词和候选。
+                 *
+                 * rc-select 内部会 setSearchValue('')，但我们的输入框是
+                 * searchValue={customerKeyword} 受控的 —— 它清的是自己那份
+                 * 内部 state，不会回调 onSearch('') 让我们同步。
+                 * 不手动清的话：选完客户，输入框里还留着上次搜的字，
+                 * 下次点开又按旧关键词展示一批，看起来像没选中。
+                 *
+                 * 这里直接改 state 而不是调 queryCustomers('')：
+                 * 后者会带一次 setState 链和定时器，选中场景不需要。
+                 * 同时 seq 自增，让在飞的那次搜索作废，别回来把列表又填满。
+                 */
+                customerReqSeq.current += 1;
+                setCustomerKeyword('');
+                setCustomerOptions([]);
+                setCustomerDropdownOpen(false);
               }}
               /*
                * 远程搜索：showSearch 让输入框可打字，filterOption={false}
@@ -669,17 +718,22 @@ export default function Usage() {
                * 再在本地过一遍会把「姓名匹配但显示文本里没有该关键词」的
                * 选项（比如按手机号搜到的客户）全滤掉，看起来就像搜不到。
                *
-               * onSearch 没传空串的情况：清空输入框时 antd 会回调 handleSearch('')，
-               * 这里照样按空关键词重新查一次，等于恢复默认列表 —— 语义正好。
+               * 关键词清空时 queryCustomers('') 会清候选并收起下拉，
+               * 不会退回「展示所有数据」（见那里的空关键词分支）。
                */
               showSearch
               filterOption={false}
-              onSearch={(kw) => queryCustomers(kw)}
+              searchValue={customerKeyword}
+              onSearch={(kw) => {
+                setCustomerKeyword(kw);
+                queryCustomers(kw);
+              }}
               /*
-               * 展开就加载默认列表。没有这一步，第一次点开是空的
-               * （见上方 queryCustomers 的注释，这是改过一次的坑）。
+               * 受控展开：点 input 不弹下拉，只有输入关键词、且搜出结果后才开。
+               * 具体判断见 handleCustomerOpenChange 的注释。
                */
-              onOpenChange={handleCustomerDropdownOpen}
+              open={customerDropdownOpen}
+              onOpenChange={handleCustomerOpenChange}
               loading={customerSearching}
               notFoundContent={
                 customerSearching ? '加载中…' : '没有匹配的客户，换个关键词试试'
@@ -816,8 +870,14 @@ export default function Usage() {
                 /*
                  * 选项列表也要清 —— 只清 value 的话，下次打开下拉
                  * 仍然能看到上次那批搜索结果，像是「重置没洗干净」。
+                 *
+                 * 关键词和展开状态一起清：这个是 searchValue 受控的，
+                 * 不清的话输入框里还留着上次搜的字，而候选已经被清空，
+                 * 出现「有字但没结果」的假象。
                  */
                 setCustomerOptions([]);
+                setCustomerKeyword('');
+                setCustomerDropdownOpen(false);
                 setModelFilter('');
                 setTypeFilter(undefined);
                 /*

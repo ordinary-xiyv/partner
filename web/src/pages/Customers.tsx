@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Input,
@@ -11,6 +10,7 @@ import {
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
+import dayjs from 'dayjs';
 import {
   ReloadOutlined,
   SearchOutlined,
@@ -18,6 +18,7 @@ import {
 import { AppEmpty, AppPageHeader, AsyncTableCard, PageStack, dealerApi, formatNumber, formatQuotaAsMoney, formatTime, notifyApiError } from '@lynx/shared';
 import type { Customer, CustomerSortKey } from '@lynx/shared';
 import { useDealerAuth } from '../auth';
+import { controlledListPagination } from '../utils/tablePagination';
 
 const { Text } = Typography;
 
@@ -34,7 +35,6 @@ function toAntdOrder(order: 'asc' | 'desc' | undefined): 'ascend' | 'descend' | 
 }
 
 export default function Customers() {
-  const navigate = useNavigate();
   const { profile } = useDealerAuth();
   const hasPool = profile?.id !== 1;
   const [rows, setRows] = useState<Customer[]>([]);
@@ -50,8 +50,19 @@ export default function Customers() {
   const [allocationRemark, setAllocationRemark] = useState('');
   const [allocationOperationID, setAllocationOperationID] = useState('');
   const [allocationSaving, setAllocationSaving] = useState(false);
+  /*
+   * 总池流水弹窗。
+   *
+   * 用 boolean 而不是参照实现里的 `ledgerTarget` 对象：那个弹窗是「某一行的
+   * 商户」，需要带 merchant 进去；这里弹的是当前登录商户自己的池子，
+   * 主体就是 profile，没有第二个人可选。多存一个对象反而是冗余状态。
+   *
+   * ledgerPageSize 必须独立成 state：分页条上的「每页条数」选择器要能改它，
+   * 只写死 pageSize=20 就没有选择器（旧版正是如此，showSizeChanger: false）。
+   */
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageSize, setLedgerPageSize] = useState(10);
   const [ledgerItems, setLedgerItems] = useState<dealerApi.QuotaTransaction[]>([]);
   const [ledgerTotal, setLedgerTotal] = useState(0);
   const [ledgerLoading, setLedgerLoading] = useState(false);
@@ -147,16 +158,22 @@ export default function Customers() {
 
   useEffect(() => { void loadPool(); }, [loadPool]);
 
+  /*
+   * 流水请求的依赖必须三个都在：[ledgerOpen, ledgerPage, ledgerPageSize]。
+   *
+   * 漏 ledgerPageSize 的后果是选择器点了没反应 —— 页码 state 变了但请求
+   * 还是旧条数；漏 ledgerPage 就是翻页不动。两者都不报错，只是数字对不上。
+   */
   useEffect(() => {
     if (!ledgerOpen) return;
     let active = true;
     setLedgerLoading(true);
-    dealerApi.fetchQuotaTransactions(ledgerPage).then((result) => {
+    dealerApi.fetchQuotaTransactions(ledgerPage, ledgerPageSize).then((result) => {
       if (active) { setLedgerItems(result.items); setLedgerTotal(result.total); }
     }).catch((err) => { if (active) notifyApiError(err, '总池流水加载失败'); })
       .finally(() => { if (active) setLedgerLoading(false); });
     return () => { active = false; };
-  }, [ledgerOpen, ledgerPage]);
+  }, [ledgerOpen, ledgerPage, ledgerPageSize]);
 
   const showAllocation = (customer: Customer) => {
     setAllocationTarget(customer);
@@ -192,14 +209,22 @@ export default function Customers() {
         title: '客户',
         dataIndex: 'display_name',
         width: 168,
+        /*
+         * 纯文本展示，不再做成跳转链接。
+         *
+         * 原来客户名是 <a onClick={() => navigate(`/customers/${row.id}`)}>，
+         * 点击进「客户用量明细」页。那个页面已经撤掉入口，这里是它唯一的
+         * 入口 —— 链接留着点进去就是空页。列表本身的信息够看，
+         * 不需要再穿一层详情页。
+         *
+         * 用的是和原来 <a> 同号的 13px/600 字体，视觉上没有变化，
+         * 只是不再有蓝色和手型光标，避免给人「还能点」的暗示。
+         */
         render: (_, row) => (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <a
-              onClick={() => navigate(`/customers/${row.id}`)}
-              style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}
-            >
+            <Text style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
               {row.display_name}
-            </a>
+            </Text>
             <Text style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>@{row.username}</Text>
           </div>
         ),
@@ -342,7 +367,7 @@ export default function Customers() {
      * 里面 sortOrder 恒为 null —— 点表头数据会重新请求，
      * 但界面上没有任何一列显示箭头，看起来像「排序没生效」。
      */
-    [navigate, sortField, sortOrder, hasPool],
+    [sortField, sortOrder, hasPool],
   );
 
   return (
@@ -456,19 +481,79 @@ export default function Customers() {
         <Input value={allocationAmount} maxLength={18} onChange={(e) => setAllocationAmount(e.target.value)} placeholder="人民币金额，例如 100.00" style={{ marginBottom: 12 }} />
         <Input.TextArea value={allocationRemark} onChange={(e) => setAllocationRemark(e.target.value)} maxLength={500} rows={3} placeholder="划拨原因（必填）" />
       </Modal>
-      <Modal open={ledgerOpen} title="商户总池流水" onCancel={() => setLedgerOpen(false)} footer={null} width={1160}>
-        <Table rowKey="id" loading={ledgerLoading} dataSource={ledgerItems} scroll={{ x: 1050 }} pagination={{ current: ledgerPage, pageSize: 20, total: ledgerTotal, showSizeChanger: false, onChange: setLedgerPage }} columns={[
-          { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTime(Math.floor(new Date(v).getTime() / 1000)) },
-          { title: '类型', dataIndex: 'kind', render: (v: string) => v === 'allocation' ? '划拨' : v === 'funding_add' ? '平台入池' : '平台调减' },
-          { title: '用户 ID', dataIndex: 'user_id', render: (v: number | null) => v || '—' },
-          { title: '金额', dataIndex: 'amount_quota', render: (v: number) => formatQuotaAsMoney(v, 4) },
-          { title: '池余额（前）', dataIndex: 'merchant_balance_before', render: (v: number) => formatQuotaAsMoney(v, 4) },
-          { title: '池余额（后）', dataIndex: 'merchant_balance_after', render: (v: number) => formatQuotaAsMoney(v, 4) },
-          { title: '用户余额（前）', dataIndex: 'user_balance_before', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
-          { title: '用户余额（后）', dataIndex: 'user_balance_after', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
-          { title: '备注', dataIndex: 'remark' },
-          { title: '交易号', dataIndex: 'operation_id', ellipsis: true },
-        ]} />
+      <Modal
+        open={ledgerOpen}
+        title={`总池流水：${profile?.display_name || ''}`}
+        onCancel={() => setLedgerOpen(false)}
+        footer={null}
+        maskClosable={false}
+        width="min(1500px, calc(100vw - 32px))"
+        style={{ maxWidth: 'calc(100vw - 32px)' }}
+        styles={{ body: { paddingTop: 12, maxHeight: 'calc(100vh - 200px)', overflowY: 'auto' } }}
+      >
+        <Table<dealerApi.QuotaTransaction>
+          rowKey="id"
+          loading={ledgerLoading}
+          dataSource={ledgerItems}
+          size="small"
+          tableLayout="fixed"
+          scroll={{ x: 1400 }}
+          pagination={controlledListPagination({
+            current: ledgerPage,
+            pageSize: ledgerPageSize,
+            total: ledgerTotal,
+            onChange: (nextPage, nextSize) => {
+              if (nextSize && nextSize !== ledgerPageSize) {
+                setLedgerPageSize(nextSize);
+                setLedgerPage(1);
+                return;
+              }
+              setLedgerPage(nextPage);
+            },
+          })}
+          columns={[
+            {
+              title: '用户名（ID）',
+              dataIndex: 'user_id',
+              width: 170,
+              ellipsis: true,
+              render: (_: number | null, row: dealerApi.QuotaTransaction) => {
+                if (row.user_id === null) return <span style={{ whiteSpace: 'nowrap' }}>—</span>;
+                const label = row.username ? `${row.username}（#${row.user_id}）` : `#${row.user_id}`;
+                return <span style={{ whiteSpace: 'nowrap' }} title={label}>{label}</span>;
+              },
+            },
+            {
+              title: '类型',
+              dataIndex: 'kind',
+              width: 60,
+              align: 'center',
+              render: (v: dealerApi.QuotaTransaction['kind']) => (
+                <span style={{ whiteSpace: 'nowrap' }}>{v === 'funding_add' ? '入池' : v === 'funding_deduct' ? '调减' : '划拨'}</span>
+              ),
+            },
+            { title: '金额', dataIndex: 'amount_quota', width: 104, render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{formatQuotaAsMoney(v, 4)}</span> },
+            { title: '池余额（前）', dataIndex: 'merchant_balance_before', width: 116, render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{formatQuotaAsMoney(v, 4)}</span> },
+            { title: '池余额（后）', dataIndex: 'merchant_balance_after', width: 116, render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{formatQuotaAsMoney(v, 4)}</span> },
+            { title: '用户余额（前）', dataIndex: 'user_balance_before', width: 124, render: (v: number | null) => <span style={{ whiteSpace: 'nowrap' }}>{v === null ? '—' : formatQuotaAsMoney(v, 4)}</span> },
+            { title: '用户余额（后）', dataIndex: 'user_balance_after', width: 124, render: (v: number | null) => <span style={{ whiteSpace: 'nowrap' }}>{v === null ? '—' : formatQuotaAsMoney(v, 4)}</span> },
+            { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v: string) => <span style={{ whiteSpace: 'nowrap' }} title={v || undefined}>{v || '—'}</span> },
+            {
+              title: '交易号',
+              dataIndex: 'operation_id',
+              ellipsis: true,
+              render: (v: string) => (
+                <span style={{ whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 12 }} title={v || undefined}>{v || '—'}</span>
+              ),
+            },
+            {
+              title: '时间',
+              dataIndex: 'created_at',
+              width: 152,
+              render: (v: string) => <span style={{ whiteSpace: 'nowrap' }}>{v ? dayjs(v).format('YYYY-MM-DD HH:mm:ss') : '—'}</span>,
+            },
+          ]}
+        />
       </Modal>
 
       {/*

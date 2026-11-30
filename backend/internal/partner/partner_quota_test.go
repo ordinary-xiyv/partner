@@ -2,6 +2,7 @@ package partner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -147,7 +148,7 @@ func TestPartnerQuotaHTTPUsesSessionMerchant(t *testing.T) {
 	for _, sql := range []string{
 		`CREATE TABLE lc_distribution_merchant_quota_accounts (merchant_id integer, available_quota integer)`,
 		`CREATE TABLE lc_distribution_merchant_quota_transactions (id integer, merchant_id integer, user_id integer, operation_id text, kind text, amount_quota integer, merchant_balance_before integer, merchant_balance_after integer, user_balance_before integer, user_balance_after integer, remark text, created_at datetime)`,
-		`CREATE TABLE users (id integer, merchant_id integer, quota integer, deleted_at datetime, role integer)`,
+		`CREATE TABLE users (id integer, merchant_id integer, quota integer, username text, deleted_at datetime, role integer)`,
 		`INSERT INTO lc_distribution_merchant_quota_accounts VALUES (2, 5000000), (3, 9000000)`,
 		`INSERT INTO lc_distribution_merchant_quota_transactions (id, merchant_id, user_id, operation_id, kind, amount_quota, merchant_balance_before, merchant_balance_after, user_balance_before, user_balance_after, remark) VALUES (1, 2, 10, 'alloc-test', 'allocation', 500000, 5000000, 4500000, 1000000, 1500000, 'test')`,
 		`INSERT INTO users (id, merchant_id, quota, role) VALUES (10, 2, 1000000, 1), (11, 3, 9000000, 1)`,
@@ -179,5 +180,77 @@ func TestPartnerQuotaHTTPUsesSessionMerchant(t *testing.T) {
 		if w.Code != want.status || !strings.Contains(w.Body.String(), want.body) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
+	}
+}
+
+/*
+ * 流水列表的两个「看着能用、其实会出事」的点，各一条断言。
+ *
+ * 1. 平台入池 / 调减 的 user_id 是 NULL。如果用了 INNER JOIN，这两类行会
+ *    整行消失 —— 而它们恰恰是「谁把钱打进池子」的记录，最不能丢。
+ *    LEFT JOIN 必须保留，且 username 落到空串。
+ * 2. 条件没写全限定列名时，JOIN 上 users（同样有 merchant_id）会让 SQL
+ *    直接报 ambiguous column —— 接口从 200 变 500。
+ */
+func TestPartnerQuotaTransactionsJoinKeepsPoolOnlyRows(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:partner_quota_tx_join_test?mode=memory&cache=private"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`CREATE TABLE lc_distribution_merchant_quota_transactions (id integer, merchant_id integer, user_id integer, operation_id text, kind text, amount_quota integer, merchant_balance_before integer, merchant_balance_after integer, user_balance_before integer, user_balance_after integer, remark text, created_at datetime)`,
+		`CREATE TABLE users (id integer, merchant_id integer, quota integer, username text, deleted_at datetime, role integer)`,
+		// 三条流水：一条点名用户，一条平台入池（user_id NULL），一条用户已不存在（悬空 user_id）
+		`INSERT INTO lc_distribution_merchant_quota_transactions VALUES
+			(1, 2, 10, 'alloc-a', 'allocation', 500000, 5000000, 4500000, 1000000, 1500000, '划拨', '2026-11-30 10:00:00'),
+			(2, 2, NULL, 'fund-b', 'funding_add', 9000000, 0, 9000000, NULL, NULL, '平台入池', '2026-11-30 09:00:00'),
+			(3, 2, 99, 'alloc-c', 'allocation', 100000, 4500000, 4400000, 0, 100000, '用户已删', '2026-11-30 08:00:00')`,
+		`INSERT INTO users (id, merchant_id, quota, username, role) VALUES (10, 2, 1500000, 'alice', 1)`,
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previous })
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("partner_merchant_id", int64(2)); c.Next() })
+	r.GET("/quota/transactions", PartnerQuotaTransactionsAPI)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/quota/transactions", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	var body struct {
+		Data struct {
+			Total int64                    `json:"total"`
+			Items []map[string]interface{} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v (%s)", err, w.Body.String())
+	}
+	// 三行都在：LEFT JOIN 不能把 user_id 为 NULL / 悬空的两行吃掉
+	if body.Data.Total != 3 || len(body.Data.Items) != 3 {
+		t.Fatalf("total=%d items=%d, 期望 3/3：%s", body.Data.Total, len(body.Data.Items), w.Body.String())
+	}
+	// 时间倒序：alloc-a → fund-b → alloc-c
+	if body.Data.Items[0]["operation_id"] != "alloc-a" || body.Data.Items[2]["operation_id"] != "alloc-c" {
+		t.Fatalf("排序不对：%s", w.Body.String())
+	}
+	// 有用户的行要带出 username；无用户的行是空串而不是 null
+	if body.Data.Items[0]["username"] != "alice" {
+		t.Fatalf("期望 username=alice，实际 %v", body.Data.Items[0]["username"])
+	}
+	if got, exists := body.Data.Items[1]["username"]; !exists || got != "" {
+		t.Fatalf("平台入池行 username 应为空串，实际 %v (存在=%v)", got, exists)
+	}
+	if body.Data.Items[1]["user_id"] != nil {
+		t.Fatalf("平台入池行 user_id 应为 null，实际 %v", body.Data.Items[1]["user_id"])
 	}
 }

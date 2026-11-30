@@ -313,6 +313,13 @@ export interface QuotaTransaction extends Omit<QuotaAllocation, 'user_id' | 'use
   user_id: number | null;
   user_balance_before: number | null;
   user_balance_after: number | null;
+  /**
+   * 操作人用户名，后端 LEFT JOIN users 带出。
+   *
+   * 平台入池/调减两条流水 user_id 为 NULL，此时 username 是空串 ——
+   * 界面按「无用户名，只显示 #ID」或「—」处理，不要当成加载失败。
+   */
+  username?: string;
 }
 
 export async function fetchQuotaPool(): Promise<QuotaPool> {
@@ -331,9 +338,9 @@ export async function fetchCustomerBalance(userId: number): Promise<number> {
   return result.quota;
 }
 
-export async function fetchQuotaTransactions(page = 1): Promise<{ items: QuotaTransaction[]; total: number }> {
+export async function fetchQuotaTransactions(page = 1, pageSize = 10): Promise<{ items: QuotaTransaction[]; total: number }> {
   if (USE_MOCK) return delay({ items: [], total: 0 });
-  return request<{ items: QuotaTransaction[]; total: number }>({ url: EP.dealer.quotaTransactions, params: { page, page_size: 20 } });
+  return request<{ items: QuotaTransaction[]; total: number }>({ url: EP.dealer.quotaTransactions, params: { page, page_size: pageSize } });
 }
 
 /**

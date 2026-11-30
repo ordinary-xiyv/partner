@@ -34,6 +34,7 @@ export {
   onUnauthorized,
   USE_MOCK,
   ApiNotReadyError,
+  ApiBusinessError,
   type ApiEnvelope,
   type ListResult,
 } from './api/http';

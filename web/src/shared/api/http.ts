@@ -1,5 +1,5 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
-import { notify } from '../lib/notify';
+import { notify, notifyApiError } from '../lib/notify';
 
 /**
  * ============================================================================
@@ -154,6 +154,19 @@ export class ApiNotReadyError extends Error {
 }
 
 /**
+ * 后端返回 success=false 时抛的错误。
+ *
+ * 单独一个类型只为一件事：让下面 catch 里认出「这条已经提示过了」，
+ * 不再重复弹一次。见 request() 里的注释。
+ */
+export class ApiBusinessError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiBusinessError';
+  }
+}
+
+/**
  * 统一请求入口。返回裸 data（解包 envelope），失败时抛出可读错误。
  * 页面里只调 api/ 下的方法，不要直接用 http。
  */
@@ -175,11 +188,20 @@ export async function request<T>(
     const res = await http.request<ApiEnvelope<T> | T>({ ...config, url: config.url });
     const body = res.data as ApiEnvelope<T>;
 
-    // 有些后端直接返回数组/对象，不套 envelope
+    /*
+     * ★ 后端业务失败：这里**只抛不提示**，统一交给下面的 catch 弹一次。
+     *
+     * 2026-11-30 修「划拨额度弹两条一模一样的红条」时发现的老 bug：
+     * 原来这里是 `notify.error(msg)` 之后 `throw new Error(msg)`，
+     * 抛出的错误立刻被自己的 catch 接住，catch 又按网络错误再弹一次 ——
+     * 一次业务失败弹两条，跟页面有没有 catch 无关。
+     *
+     * 现在只抛，catch 里按 ApiBusinessError 认出来弹一次。用专门类型而不是
+     * 普通 Error，是为了和「页面自己 new 出来的 Error」区分开：后者
+     * 不该被请求层拿去当成网络错误展示。
+     */
     if (body && typeof body === 'object' && 'success' in body && body.success === false) {
-      const msg = body.message || '请求失败';
-      if (!options?.silent) notify.error(msg);
-      throw new Error(msg);
+      throw new ApiBusinessError(body.message || '请求失败');
     }
     if (body && typeof body === 'object' && 'data' in body) {
       return (body.data ?? null) as T;
@@ -189,13 +211,11 @@ export async function request<T>(
     // 自己抛的未实现错误已经提示过，不要再走一遍网络错误文案
     if (err instanceof ApiNotReadyError) throw err;
     if (!options?.silent) {
-      const msg =
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        (err as Error)?.message ||
-        '网络异常，请稍后重试';
       // 401 已由拦截器处理，不重复弹
       if ((err as { response?: { status?: number } })?.response?.status !== 401) {
-        notify.error(msg);
+        /* 401 之外的失败统一走 notifyApiError：它带同对象去重，
+         * 页面 catch 里再调一次也不会变成第二条。 */
+        notifyApiError(err, '网络异常，请稍后重试');
       }
     }
     throw err;
