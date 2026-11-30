@@ -258,9 +258,10 @@ export function currentMonthRange(): { start_date: string; end_date: string } {
 /**
  * 概览指标。
  *
- * 后端没有 /overview 接口，这里用两个真接口拼：
+ * 后端没有 /overview 接口，这里用三个真接口拼：
  *   GET /users            → 客户总数（取 total，page_size=1 最省）
  *   GET /billing/summary  → 本月消耗、本月请求数、本月活跃客户数
+ *   GET /billing/lifetime → 名下用户历史累计净消耗
  *
  * 为什么不再用 daily-trend 拼「本月消耗」：
  *   趋势只给 14 个已完成日，跨月时会把上个月的尾巴算进「本月」，
@@ -270,18 +271,19 @@ export async function fetchOverview(): Promise<OverviewStats> {
   if (USE_MOCK) return delay(mockOverview);
 
   const range = currentMonthRange();
-  const [users, billing] = await Promise.all([
+  const [users, billing, lifetime] = await Promise.all([
     request<{ items: unknown[]; total: number }>({
       url: EP.dealer.customers,
       params: { page: 1, page_size: 1 },
     }),
     fetchBilling({ ...range, page: 1, page_size: 1 }),
+    request<{ total_quota: number; total_amount_cny: number }>({ url: EP.dealer.lifetimeConsumption }),
   ]);
 
   return {
     customer_count: users?.total ?? 0,
     month_quota: billing?.total_quota ?? 0,
-    month_amount_cny: billing?.total_amount_cny ?? 0,
+    lifetime_amount_cny: lifetime?.total_amount_cny ?? 0,
     month_requests: billing?.total_requests ?? 0,
     month_active_users: billing?.total_users ?? 0,
     start_date: billing?.start_date ?? range.start_date,
@@ -362,8 +364,8 @@ export interface CustomerQuery {
   /**
    * 是否顺带合并用量数据。
    *
-   * 后端 /users 不带额度，「剩余额度 / 累计消耗 / 请求数」三列只能从
-   * billing/summary 拿。合并要多发一个请求，列表页需要、详情页不需要，
+   * 老后端 /users 不带本月用量，请求数只能从 billing/summary 补。
+   * 合并要多发一个请求，列表页需要、详情页不需要,
    * 所以做成开关而不是无条件执行。
    *
    * ★ 后端升级后 /users 会直接返回 used_quota / request_count，
@@ -398,6 +400,8 @@ interface PartnerUserRow {
   used_quota?: number;
   request_count?: number;
   used_amount_cny?: number;
+  balance_quota?: number;
+  lifetime_used_quota?: number;
 }
 
 /**
@@ -423,6 +427,8 @@ function toCustomer(u: PartnerUserRow): Customer {
     used_quota: u.used_quota,
     request_count: u.request_count,
     used_amount_cny: u.used_amount_cny,
+    balance_quota: u.balance_quota,
+    lifetime_used_quota: u.lifetime_used_quota,
   };
 }
 

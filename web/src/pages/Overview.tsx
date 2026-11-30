@@ -29,17 +29,27 @@ export default function Overview() {
   const { profile } = useDealerAuth();
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [poolQuota, setPoolQuota] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const merchantId = profile?.id;
 
   const load = async () => {
     setLoading(true);
+    setPoolQuota(null);
     try {
-      const [s, t] = await Promise.all([
+      const [s, t, pool] = await Promise.all([
         dealerApi.fetchOverview(),
         dealerApi.fetchOverviewTrend(),
+        merchantId && merchantId > 1
+          ? dealerApi.fetchQuotaPool().catch((err) => {
+              notifyApiError(err, '分销商余额加载失败');
+              return null;
+            })
+          : Promise.resolve(null),
       ]);
       setStats(s);
       setTrend(t);
+      setPoolQuota(pool?.available_quota ?? null);
     } catch (err) {
       notifyApiError(err, '概览加载失败');
     } finally {
@@ -49,7 +59,7 @@ export default function Overview() {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [merchantId]);
 
   const p = profile as DealerProfile | null;
 
@@ -116,6 +126,11 @@ export default function Overview() {
           <MiniStat label="本月活跃客户" value={formatCompact(stats?.month_active_users ?? 0)} accent />
           <MiniStat label="统计区间" value={stats?.end_date ? rangeText : '—'} small />
         </div>
+        {merchantId && merchantId > 1 && (
+          <div style={{ marginLeft: 'auto', minWidth: 140, textAlign: 'right' }}>
+            <MiniStat label="分销商余额" value={poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)} accent />
+          </div>
+        )}
       </PagePanel>
 
       {/* 四张核心指标卡 —— 每个数字都能在接口里指到出处 */}
@@ -139,10 +154,10 @@ export default function Overview() {
           hint={stats ? `${stats.month_active_users} 个客户有调用` : '—'}
         />
         <StatCard
-          label="本月消费金额"
+          label="历史消耗总额"
           icon={<WalletOutlined />}
-          value={formatMoney(stats?.month_amount_cny ?? 0)}
-          hint="账单口径，含退款冲销"
+          value={formatMoney(stats?.lifetime_amount_cny ?? 0)}
+          hint="名下客户累计已用额度"
         />
       </div>
 

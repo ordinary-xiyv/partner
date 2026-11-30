@@ -100,6 +100,7 @@ func buildRouter() *gin.Engine {
 	ready.GET("/logs", partner.PartnerLogsAPI)
 	ready.GET("/daily-trend", partner.PartnerDailyTrendAPI)
 	ready.GET("/billing/summary", partner.PartnerBillingSummaryAPI)
+	ready.GET("/billing/lifetime", partner.PartnerLifetimeConsumptionAPI)
 	/*
 	 * 品牌白标：读写 lc_distribution_merchants 的 brand_* 列。
 	 * 这张表同时被 lynxtonapi 的站点身份体系（siteauth）使用，所以这里写进去的

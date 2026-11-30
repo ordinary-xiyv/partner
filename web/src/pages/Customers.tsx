@@ -181,7 +181,7 @@ export default function Customers() {
       setAllocationTarget(null);
       await Promise.all([load(), loadPool()]);
       setLedgerPage(1);
-      Modal.success({ title: '划拨成功', content: `交易号：${transaction.operation_id}；用户余额 ${formatQuotaAsMoney(transaction.user_balance_before)} → ${formatQuotaAsMoney(transaction.user_balance_after)}；商户池余额 ${formatQuotaAsMoney(transaction.merchant_balance_before)} → ${formatQuotaAsMoney(transaction.merchant_balance_after)}` });
+      Modal.success({ title: '划拨成功', content: `交易号：${transaction.operation_id}；用户余额 ${formatQuotaAsMoney(transaction.user_balance_before, 4)} → ${formatQuotaAsMoney(transaction.user_balance_after, 4)}；商户池余额 ${formatQuotaAsMoney(transaction.merchant_balance_before, 4)} → ${formatQuotaAsMoney(transaction.merchant_balance_after, 4)}` });
     } catch (err) { notifyApiError(err, '划拨失败，请使用原交易号重试'); }
     finally { setAllocationSaving(false); }
   };
@@ -216,13 +216,22 @@ export default function Customers() {
         ),
       },
       {
+        title: '用户余额',
+        dataIndex: 'balance_quota',
+        key: 'balance_quota',
+        width: 126,
+        align: 'right',
+        sorter: true,
+        sortOrder: sortField === 'balance_quota' ? toAntdOrder(sortOrder) : null,
+        render: (q: number | undefined) => q === undefined ? '—' : (
+          <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{formatQuotaAsMoney(q, 4)}</span>
+        ),
+      },
+      {
         /*
-         * 「本月消耗」取代了原来的「剩余额度」。
-         *
-         * 后端 users 表没有余额列，额度靠 billing 聚合出的是「消耗」不是「余额」。
-         * 上一版把 quota 硬编码 0，于是每个客户都显示 ¥0.00 并被打上红色「低」标签——
-         * 那是在指责客户欠费，而真相是我们不知道余额。
-         * 现在展示真的有的数字：区间内净消耗。拿不到就显示「—」。
+         * 「本月消耗」来自所选区间的计费日志净额；用户余额和历史消耗
+         * 分别来自 users.quota、users.used_quota，三个数字口径不同。
+         * 本月没有计费日志时显示「—」。
          *
          * ★ 「本月金额」那一列已删除（2026-11-26）。
          *
@@ -265,6 +274,18 @@ export default function Customers() {
               {formatQuotaAsMoney(q, 4)}
             </span>
           ),
+      },
+      {
+        title: '历史消耗总额',
+        dataIndex: 'lifetime_used_quota',
+        key: 'lifetime_used_quota',
+        width: 140,
+        align: 'right',
+        sorter: true,
+        sortOrder: sortField === 'lifetime_used_quota' ? toAntdOrder(sortOrder) : null,
+        render: (q: number | undefined) => q === undefined ? '—' : (
+          <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{formatQuotaAsMoney(q, 4)}</span>
+        ),
       },
       {
         title: '请求数',
@@ -342,7 +363,7 @@ export default function Customers() {
       />
 
       {hasPool && <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-        <Text>商户可划拨余额：<strong>{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota)}</strong></Text>
+        <Text>商户可划拨余额：<strong>{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)}</strong></Text>
         <Button size="small" onClick={() => void loadPool()}>刷新余额</Button>
         <Button size="small" onClick={() => { setLedgerPage(1); setLedgerOpen(true); }}>总池流水</Button>
       </div>}
@@ -385,7 +406,7 @@ export default function Customers() {
           dataSource: rows,
           loading,
           size: 'middle',
-          scroll: { x: 980 },
+          scroll: { x: 1240 },
           locale: { emptyText: <AppEmpty icon="👥" message="还没有客户" /> },
           /*
            * ★ 排序走这里，不是 columns 里的比较函数。
@@ -431,7 +452,7 @@ export default function Customers() {
       />
 
       <Modal open={Boolean(allocationTarget)} title={`向 ${allocationTarget?.display_name || ''} 划拨额度`} onCancel={() => setAllocationTarget(null)} onOk={() => void submitAllocation()} confirmLoading={allocationSaving} okText="确认划拨" destroyOnClose>
-        <p>从商户总池扣除后，额度直接进入用户个人钱包。当前池余额：{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota)}；用户余额：{customerBalance === null ? '—' : formatQuotaAsMoney(customerBalance)}</p>
+        <p>从商户总池扣除后，额度直接进入用户个人钱包。当前池余额：{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)}；用户余额：{customerBalance === null ? '—' : formatQuotaAsMoney(customerBalance, 4)}</p>
         <Input value={allocationAmount} maxLength={18} onChange={(e) => setAllocationAmount(e.target.value)} placeholder="人民币金额，例如 100.00" style={{ marginBottom: 12 }} />
         <Input.TextArea value={allocationRemark} onChange={(e) => setAllocationRemark(e.target.value)} maxLength={500} rows={3} placeholder="划拨原因（必填）" />
       </Modal>
@@ -440,11 +461,11 @@ export default function Customers() {
           { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTime(Math.floor(new Date(v).getTime() / 1000)) },
           { title: '类型', dataIndex: 'kind', render: (v: string) => v === 'allocation' ? '划拨' : v === 'funding_add' ? '平台入池' : '平台调减' },
           { title: '用户 ID', dataIndex: 'user_id', render: (v: number | null) => v || '—' },
-          { title: '金额', dataIndex: 'amount_quota', render: (v: number) => formatQuotaAsMoney(v) },
-          { title: '池余额（前）', dataIndex: 'merchant_balance_before', render: (v: number) => formatQuotaAsMoney(v) },
-          { title: '池余额（后）', dataIndex: 'merchant_balance_after', render: (v: number) => formatQuotaAsMoney(v) },
-          { title: '用户余额（前）', dataIndex: 'user_balance_before', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v) },
-          { title: '用户余额（后）', dataIndex: 'user_balance_after', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v) },
+          { title: '金额', dataIndex: 'amount_quota', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '池余额（前）', dataIndex: 'merchant_balance_before', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '池余额（后）', dataIndex: 'merchant_balance_after', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '用户余额（前）', dataIndex: 'user_balance_before', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
+          { title: '用户余额（后）', dataIndex: 'user_balance_after', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
           { title: '备注', dataIndex: 'remark' },
           { title: '交易号', dataIndex: 'operation_id', ellipsis: true },
         ]} />

@@ -103,8 +103,8 @@ const TOTAL_SPEND_CNY = CUSTOMER_SPEND_CNY.reduce((s, v) => s + v, 0);
 /**
  * 客户行。
  *
- * 后端 /users 只给 7 个基础字段，额度与用量要靠 billing/summary 合并。
- * 这里两者都给，模拟「合并成功」的正常情况；
+ * 后端 /users 直接返回余额、历史消耗和本月用量。
+ * 这里模拟正常列表行；
  * 页面必须能处理 used_quota 为 undefined 的分支（真实环境里停用客户就会缺）。
  */
 export const mockCustomers: Customer[] = CUSTOMER_NAMES.map((name, i) => {
@@ -121,6 +121,8 @@ export const mockCustomers: Customer[] = CUSTOMER_NAMES.map((name, i) => {
     status,
     created_at: NOW - daysAgo * DAY,
     used_quota: q(spentCny),
+    balance_quota: q(Math.max(0, 20 - spentCny)),
+    lifetime_used_quota: q(spentCny * 3),
     used_amount_cny: Math.round(spentCny * 100) / 100,
     request_count: Math.round(spentCny / 0.28),
   };
@@ -199,7 +201,7 @@ export const mockUsageSummary: UsageSummary = {
 export const mockOverview: OverviewStats = {
   customer_count: mockCustomers.length,
   month_quota: mockUsageSummary.total_quota,
-  month_amount_cny: mockUsageSummary.total_amount_cny,
+  lifetime_amount_cny: mockCustomers.reduce((sum, customer) => sum + (customer.used_amount_cny ?? 0), 0),
   month_requests: mockUsageSummary.total_requests,
   month_active_users: mockUsageSummary.total_users,
   start_date: mockUsageSummary.start_date,
@@ -243,6 +245,8 @@ export function mockCreateCustomer(payload: CustomerCreatePayload): Customer {
     status: 1,
     created_at: Math.floor(Date.now() / 1000),
     used_quota: 0,
+    balance_quota: 0,
+    lifetime_used_quota: 0,
     used_amount_cny: 0,
     request_count: 0,
   };

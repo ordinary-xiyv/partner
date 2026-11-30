@@ -15,13 +15,15 @@ import (
 )
 
 type PartnerUser struct {
-	ID          int64      `json:"id" gorm:"column:id"`
-	Username    string     `json:"username" gorm:"column:username"`
-	DisplayName string     `json:"display_name" gorm:"column:display_name"`
-	Email       string     `json:"email" gorm:"column:email"`
-	Phone       *string    `json:"phone,omitempty" gorm:"column:phone"`
-	Status      int        `json:"status" gorm:"column:status"`
-	CreatedTime *time.Time `json:"created_time,omitempty" gorm:"column:created_time"`
+	ID                int64      `json:"id" gorm:"column:id"`
+	Username          string     `json:"username" gorm:"column:username"`
+	DisplayName       string     `json:"display_name" gorm:"column:display_name"`
+	Email             string     `json:"email" gorm:"column:email"`
+	Phone             *string    `json:"phone,omitempty" gorm:"column:phone"`
+	Status            int        `json:"status" gorm:"column:status"`
+	CreatedTime       *time.Time `json:"created_time,omitempty" gorm:"column:created_time"`
+	BalanceQuota      int64      `json:"balance_quota" gorm:"column:balance_quota"`
+	LifetimeUsedQuota int64      `json:"lifetime_used_quota" gorm:"column:lifetime_used_quota"`
 
 	/*
 	 * ↓ 本月用量。随列表一起从 logs 聚合，不再是前端二次请求合并的。
@@ -93,11 +95,13 @@ func validPartnerUserStatus(status int) bool {
  *   所以 ORDER BY 统一写别名，两种形态通用。
  */
 var partnerUserSortColumns = map[string]string{
-	"id":              "users.id",
-	"created_at":      "users.created_time",
-	"used_quota":      "used_quota",
-	"used_amount_cny": "used_quota",
-	"request_count":   "request_count",
+	"id":                  "users.id",
+	"created_at":          "users.created_time",
+	"balance_quota":       "users.quota",
+	"lifetime_used_quota": "users.used_quota",
+	"used_quota":          "used_quota",
+	"used_amount_cny":     "used_quota",
+	"request_count":       "request_count",
 }
 
 /*
@@ -319,15 +323,17 @@ func ListPartnerUsersWith(q PartnerUserQuery) (PartnerUserPage, error) {
 			Group("user_id")
 		query = query.Joins("LEFT JOIN (?) AS usage ON usage.user_id = users.id", usageSub)
 		query = query.Select(`users.id, users.username, users.display_name, users.email, users.phone,
-			users.status, users.created_time,
+			users.status, users.created_time, users.quota AS balance_quota,
+			users.used_quota AS lifetime_used_quota,
 			usage.used_quota AS used_quota, usage.request_count AS request_count`)
 	case usageJoined:
 		query = query.Select(`users.id, users.username, users.display_name, users.email, users.phone,
-			users.status, users.created_time,
+			users.status, users.created_time, users.quota AS balance_quota,
+			users.used_quota AS lifetime_used_quota,
 			` + usageUsedQuota + ` AS used_quota,
 			` + usageRequestCount + ` AS request_count`)
 	default:
-		query = query.Select("id, username, display_name, email, phone, status, created_time")
+		query = query.Select("users.id, username, display_name, email, phone, status, created_time, quota AS balance_quota, used_quota AS lifetime_used_quota")
 	}
 
 	/*
