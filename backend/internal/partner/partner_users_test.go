@@ -18,12 +18,12 @@ func TestListPartnerUsersScopesCountSearchAndRows(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, sql := range []string{
-		"INSERT INTO users (id, merchant_id, username, display_name, email, phone, role, status) VALUES (1, 11, 'alice', 'Alice', 'alice@a.test', '13800138001', 1, 1)",
+		"INSERT INTO users (id, merchant_id, username, display_name, email, phone, role, status, quota, used_quota) VALUES (1, 11, 'alice', 'Alice', 'alice@a.test', '13800138001', 1, 1, 1500000, 2500000)",
 		"INSERT INTO users (id, merchant_id, username, display_name, email, phone, role, status) VALUES (2, 11, 'bob', 'Bob', 'bob@a.test', '13800138002', 1, 1)",
 		"INSERT INTO users (id, merchant_id, username, display_name, email, phone, role, status) VALUES (3, 22, 'alice-other', 'Alice', 'alice@b.test', '13800138003', 1, 1)",
 		"INSERT INTO users (id, merchant_id, username, display_name, email, phone, role, status, deleted_at) VALUES (4, 11, 'deleted', 'Deleted', 'deleted@a.test', '13800138004', 1, 1, current_timestamp)",
@@ -44,6 +44,9 @@ func TestListPartnerUsersScopesCountSearchAndRows(t *testing.T) {
 	page, err = ListPartnerUsers(11, "alice", 0, 1, 20)
 	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != 1 {
 		t.Fatalf("scoped search: %+v, %v", page, err)
+	}
+	if page.Items[0].BalanceQuota != 1500000 || page.Items[0].LifetimeUsedQuota != 2500000 {
+		t.Fatalf("balance and lifetime usage: %+v", page.Items[0])
 	}
 	if page.Items[0].Phone == nil || *page.Items[0].Phone != "138****8001" {
 		t.Fatalf("phone not masked: %+v", page.Items[0])
@@ -73,7 +76,7 @@ func TestListPartnerUsersFilterByStatus(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +145,7 @@ func TestListPartnerUsersFilterByStatusWithPaging(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +207,7 @@ func TestListPartnerUsersSortByUsageAcrossAllPages(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +361,7 @@ func TestListPartnerUsersSortWithStatusFilterAndPaging(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}

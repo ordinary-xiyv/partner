@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Input,
+  Modal,
   Segmented,
+  Table,
   Tag,
   Tooltip,
   Typography,
@@ -15,6 +17,7 @@ import {
 } from '@ant-design/icons';
 import { AppEmpty, AppPageHeader, AsyncTableCard, PageStack, dealerApi, formatNumber, formatQuotaAsMoney, formatTime, notifyApiError } from '@lynx/shared';
 import type { Customer, CustomerSortKey } from '@lynx/shared';
+import { useDealerAuth } from '../auth';
 
 const { Text } = Typography;
 
@@ -32,12 +35,26 @@ function toAntdOrder(order: 'asc' | 'desc' | undefined): 'ascend' | 'descend' | 
 
 export default function Customers() {
   const navigate = useNavigate();
+  const { profile } = useDealerAuth();
+  const hasPool = profile?.id !== 1;
   const [rows, setRows] = useState<Customer[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [keyword, setKeyword] = useState('');
+  const [poolQuota, setPoolQuota] = useState<number | null>(null);
+  const [allocationTarget, setAllocationTarget] = useState<Customer | null>(null);
+  const [customerBalance, setCustomerBalance] = useState<number | null>(null);
+  const [allocationAmount, setAllocationAmount] = useState('');
+  const [allocationRemark, setAllocationRemark] = useState('');
+  const [allocationOperationID, setAllocationOperationID] = useState('');
+  const [allocationSaving, setAllocationSaving] = useState(false);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerItems, setLedgerItems] = useState<dealerApi.QuotaTransaction[]>([]);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
   /*
    * 状态筛选：0=全部，1=启用，2=禁用。
    *
@@ -122,6 +139,53 @@ export default function Customers() {
     void load();
   }, [load]);
 
+  const loadPool = useCallback(async () => {
+    if (!hasPool) return;
+    try { setPoolQuota((await dealerApi.fetchQuotaPool()).available_quota); }
+    catch (err) { notifyApiError(err, '总池余额加载失败'); }
+  }, [hasPool]);
+
+  useEffect(() => { void loadPool(); }, [loadPool]);
+
+  useEffect(() => {
+    if (!ledgerOpen) return;
+    let active = true;
+    setLedgerLoading(true);
+    dealerApi.fetchQuotaTransactions(ledgerPage).then((result) => {
+      if (active) { setLedgerItems(result.items); setLedgerTotal(result.total); }
+    }).catch((err) => { if (active) notifyApiError(err, '总池流水加载失败'); })
+      .finally(() => { if (active) setLedgerLoading(false); });
+    return () => { active = false; };
+  }, [ledgerOpen, ledgerPage]);
+
+  const showAllocation = (customer: Customer) => {
+    setAllocationTarget(customer);
+    setCustomerBalance(null);
+    dealerApi.fetchCustomerBalance(customer.id).then(setCustomerBalance).catch((err) => notifyApiError(err, '用户余额加载失败'));
+    setAllocationAmount('');
+    setAllocationRemark('');
+    setAllocationOperationID(crypto.randomUUID());
+  };
+
+  const submitAllocation = async () => {
+    if (!allocationTarget) return;
+    const amount = allocationAmount.trim();
+    if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amount)) { notifyApiError(new Error('请输入最多两位小数的人民币金额')); return; }
+    const [yuan, fraction = ''] = amount.split('.');
+    const quota = BigInt(yuan) * 500000n + BigInt(fraction.padEnd(2, '0')) * 5000n;
+    if (quota <= 0n || quota > BigInt(Number.MAX_SAFE_INTEGER)) { notifyApiError(new Error('划拨金额超出范围')); return; }
+    if (!allocationRemark.trim()) { notifyApiError(new Error('请填写划拨原因')); return; }
+    setAllocationSaving(true);
+    try {
+      const transaction = await dealerApi.allocateCustomer(allocationTarget.id, { operation_id: allocationOperationID, amount_quota: Number(quota), remark: allocationRemark.trim() });
+      setAllocationTarget(null);
+      await Promise.all([load(), loadPool()]);
+      setLedgerPage(1);
+      Modal.success({ title: '划拨成功', content: `交易号：${transaction.operation_id}；用户余额 ${formatQuotaAsMoney(transaction.user_balance_before, 4)} → ${formatQuotaAsMoney(transaction.user_balance_after, 4)}；商户池余额 ${formatQuotaAsMoney(transaction.merchant_balance_before, 4)} → ${formatQuotaAsMoney(transaction.merchant_balance_after, 4)}` });
+    } catch (err) { notifyApiError(err, '划拨失败，请使用原交易号重试'); }
+    finally { setAllocationSaving(false); }
+  };
+
   const columns: TableColumnsType<Customer> = useMemo(
     () => [
       {
@@ -152,13 +216,22 @@ export default function Customers() {
         ),
       },
       {
+        title: '用户余额',
+        dataIndex: 'balance_quota',
+        key: 'balance_quota',
+        width: 126,
+        align: 'right',
+        sorter: true,
+        sortOrder: sortField === 'balance_quota' ? toAntdOrder(sortOrder) : null,
+        render: (q: number | undefined) => q === undefined ? '—' : (
+          <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{formatQuotaAsMoney(q, 4)}</span>
+        ),
+      },
+      {
         /*
-         * 「本月消耗」取代了原来的「剩余额度」。
-         *
-         * 后端 users 表没有余额列，额度靠 billing 聚合出的是「消耗」不是「余额」。
-         * 上一版把 quota 硬编码 0，于是每个客户都显示 ¥0.00 并被打上红色「低」标签——
-         * 那是在指责客户欠费，而真相是我们不知道余额。
-         * 现在展示真的有的数字：区间内净消耗。拿不到就显示「—」。
+         * 「本月消耗」来自所选区间的计费日志净额；用户余额和历史消耗
+         * 分别来自 users.quota、users.used_quota，三个数字口径不同。
+         * 本月没有计费日志时显示「—」。
          *
          * ★ 「本月金额」那一列已删除（2026-11-26）。
          *
@@ -201,6 +274,18 @@ export default function Customers() {
               {formatQuotaAsMoney(q, 4)}
             </span>
           ),
+      },
+      {
+        title: '历史消耗总额',
+        dataIndex: 'lifetime_used_quota',
+        key: 'lifetime_used_quota',
+        width: 140,
+        align: 'right',
+        sorter: true,
+        sortOrder: sortField === 'lifetime_used_quota' ? toAntdOrder(sortOrder) : null,
+        render: (q: number | undefined) => q === undefined ? '—' : (
+          <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{formatQuotaAsMoney(q, 4)}</span>
+        ),
       },
       {
         title: '请求数',
@@ -246,18 +331,7 @@ export default function Customers() {
           <Tag color={s === 1 ? 'success' : 'error'}>{s === 1 ? '正常' : '已禁用'}</Tag>
         ),
       },
-      /*
-       * 「操作」列暂时移除。
-       *
-       * 原来这里有三个入口 —— 调额度、重置密码、启停开关 —— 后端一个写接口
-       * 都没实现（见 endpoints.ts 里 customerQuota / customerResetPassword /
-       * customerStatus 全是 null）。原来的做法是留着入口、点下去弹「接口尚未
-       * 实现」，等于把未完成的按钮摆在用户面前让他反复碰壁。
-       *
-       * 状态本身仍在上面的「状态」列里展示，丢掉的是「改」的能力。
-       * 后端补上写接口后，把这一列连同 setQuotaTarget / setPwdTarget /
-       * handleToggle 一起恢复即可 —— 相关处理函数我保留着，没有删。
-       */
+      ...(hasPool ? [{ title: '操作', width: 110, render: (_: unknown, customer: Customer) => customer.status === 1 ? <Button type="link" onClick={() => showAllocation(customer)}>划拨额度</Button> : '—' }] : []),
     ],
     /*
      * ★ sortField / sortOrder 必须在这里，否则排序箭头不会亮。
@@ -268,7 +342,7 @@ export default function Customers() {
      * 里面 sortOrder 恒为 null —— 点表头数据会重新请求，
      * 但界面上没有任何一列显示箭头，看起来像「排序没生效」。
      */
-    [navigate, sortField, sortOrder],
+    [navigate, sortField, sortOrder, hasPool],
   );
 
   return (
@@ -287,6 +361,12 @@ export default function Customers() {
           </Button>
         }
       />
+
+      {hasPool && <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <Text>商户可划拨余额：<strong>{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)}</strong></Text>
+        <Button size="small" onClick={() => void loadPool()}>刷新余额</Button>
+        <Button size="small" onClick={() => { setLedgerPage(1); setLedgerOpen(true); }}>总池流水</Button>
+      </div>}
 
       <AsyncTableCard<Customer>
         toolbar={
@@ -326,8 +406,7 @@ export default function Customers() {
           dataSource: rows,
           loading,
           size: 'middle',
-          // 列宽合计 = 168+172+132+92+108+78 = 750（操作列、本月金额列均已移除）
-          scroll: { x: 750 },
+          scroll: { x: 1240 },
           locale: { emptyText: <AppEmpty icon="👥" message="还没有客户" /> },
           /*
            * ★ 排序走这里，不是 columns 里的比较函数。
@@ -371,6 +450,26 @@ export default function Customers() {
           },
         }}
       />
+
+      <Modal open={Boolean(allocationTarget)} title={`向 ${allocationTarget?.display_name || ''} 划拨额度`} onCancel={() => setAllocationTarget(null)} onOk={() => void submitAllocation()} confirmLoading={allocationSaving} okText="确认划拨" destroyOnClose>
+        <p>从商户总池扣除后，额度直接进入用户个人钱包。当前池余额：{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)}；用户余额：{customerBalance === null ? '—' : formatQuotaAsMoney(customerBalance, 4)}</p>
+        <Input value={allocationAmount} maxLength={18} onChange={(e) => setAllocationAmount(e.target.value)} placeholder="人民币金额，例如 100.00" style={{ marginBottom: 12 }} />
+        <Input.TextArea value={allocationRemark} onChange={(e) => setAllocationRemark(e.target.value)} maxLength={500} rows={3} placeholder="划拨原因（必填）" />
+      </Modal>
+      <Modal open={ledgerOpen} title="商户总池流水" onCancel={() => setLedgerOpen(false)} footer={null} width={1160}>
+        <Table rowKey="id" loading={ledgerLoading} dataSource={ledgerItems} scroll={{ x: 1050 }} pagination={{ current: ledgerPage, pageSize: 20, total: ledgerTotal, showSizeChanger: false, onChange: setLedgerPage }} columns={[
+          { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTime(Math.floor(new Date(v).getTime() / 1000)) },
+          { title: '类型', dataIndex: 'kind', render: (v: string) => v === 'allocation' ? '划拨' : v === 'funding_add' ? '平台入池' : '平台调减' },
+          { title: '用户 ID', dataIndex: 'user_id', render: (v: number | null) => v || '—' },
+          { title: '金额', dataIndex: 'amount_quota', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '池余额（前）', dataIndex: 'merchant_balance_before', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '池余额（后）', dataIndex: 'merchant_balance_after', render: (v: number) => formatQuotaAsMoney(v, 4) },
+          { title: '用户余额（前）', dataIndex: 'user_balance_before', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
+          { title: '用户余额（后）', dataIndex: 'user_balance_after', render: (v: number | null) => v === null ? '—' : formatQuotaAsMoney(v, 4) },
+          { title: '备注', dataIndex: 'remark' },
+          { title: '交易号', dataIndex: 'operation_id', ellipsis: true },
+        ]} />
+      </Modal>
 
       {/*
        * 新建客户抽屉、调额度弹窗、重置密码弹窗 —— 三块全部移除。

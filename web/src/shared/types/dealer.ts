@@ -60,6 +60,10 @@ export interface Customer {
   used_quota?: number;
   used_amount_cny?: number;
   request_count?: number;
+  /** 当前个人钱包余额，来自 users.quota */
+  balance_quota?: number;
+  /** 个人历史累计消耗，来自 users.used_quota */
+  lifetime_used_quota?: number;
 }
 
 /**
@@ -75,6 +79,8 @@ export interface Customer {
 export type CustomerSortKey =
   | 'id'
   | 'created_at'
+  | 'balance_quota'
+  | 'lifetime_used_quota'
   | 'used_quota'
   | 'used_amount_cny'
   | 'request_count';
@@ -174,14 +180,15 @@ export interface TrendPoint {
  * 只有四个来源都是真的，才能放进这个类型：
  *   customer_count        ← GET /users 的 total
  *   month_*               ← GET /billing/summary 的本月合计
+ *   lifetime_amount_cny   ← GET /billing/lifetime 的用户累计已用额度
  * 今日消耗、今日请求、佣金、本月新增客户这些后端都不提供，已从类型中移除。
  */
 export interface OverviewStats {
   customer_count: number;
   /** 本月净消耗额度 */
   month_quota: number;
-  /** 本月净消耗金额（元） */
-  month_amount_cny: number;
+  /** 名下用户历史累计净消耗金额（元），来自 users.used_quota */
+  lifetime_amount_cny: number;
   /** 本月请求数 */
   month_requests: number;
   /** 本月有消耗的客户数 */

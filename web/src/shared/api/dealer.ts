@@ -258,9 +258,10 @@ export function currentMonthRange(): { start_date: string; end_date: string } {
 /**
  * 概览指标。
  *
- * 后端没有 /overview 接口，这里用两个真接口拼：
+ * 后端没有 /overview 接口，这里用三个真接口拼：
  *   GET /users            → 客户总数（取 total，page_size=1 最省）
  *   GET /billing/summary  → 本月消耗、本月请求数、本月活跃客户数
+ *   GET /billing/lifetime → 名下用户历史累计净消耗
  *
  * 为什么不再用 daily-trend 拼「本月消耗」：
  *   趋势只给 14 个已完成日，跨月时会把上个月的尾巴算进「本月」，
@@ -270,18 +271,19 @@ export async function fetchOverview(): Promise<OverviewStats> {
   if (USE_MOCK) return delay(mockOverview);
 
   const range = currentMonthRange();
-  const [users, billing] = await Promise.all([
+  const [users, billing, lifetime] = await Promise.all([
     request<{ items: unknown[]; total: number }>({
       url: EP.dealer.customers,
       params: { page: 1, page_size: 1 },
     }),
     fetchBilling({ ...range, page: 1, page_size: 1 }),
+    request<{ total_quota: number; total_amount_cny: number }>({ url: EP.dealer.lifetimeConsumption }),
   ]);
 
   return {
     customer_count: users?.total ?? 0,
     month_quota: billing?.total_quota ?? 0,
-    month_amount_cny: billing?.total_amount_cny ?? 0,
+    lifetime_amount_cny: lifetime?.total_amount_cny ?? 0,
     month_requests: billing?.total_requests ?? 0,
     month_active_users: billing?.total_users ?? 0,
     start_date: billing?.start_date ?? range.start_date,
@@ -300,6 +302,40 @@ export async function fetchOverviewTrend(): Promise<TrendPoint[]> {
 }
 
 // ── 客户管理 ─────────────────────────────────────────────────
+export interface QuotaPool { merchant_id: number; available_quota: number }
+export interface QuotaAllocation {
+  id: number; operation_id: string; merchant_id: number; user_id: number;
+  kind: 'funding_add' | 'funding_deduct' | 'allocation'; remark: string;
+  amount_quota: number; merchant_balance_before: number; merchant_balance_after: number;
+  user_balance_before: number; user_balance_after: number; created_at: string;
+}
+export interface QuotaTransaction extends Omit<QuotaAllocation, 'user_id' | 'user_balance_before' | 'user_balance_after'> {
+  user_id: number | null;
+  user_balance_before: number | null;
+  user_balance_after: number | null;
+}
+
+export async function fetchQuotaPool(): Promise<QuotaPool> {
+  if (USE_MOCK) return delay({ merchant_id: 2, available_quota: 50000000 });
+  return request<QuotaPool>({ url: EP.dealer.quotaPool });
+}
+
+export async function allocateCustomer(userId: number, payload: { operation_id: string; amount_quota: number; remark: string }): Promise<QuotaAllocation> {
+  if (USE_MOCK) throw new Error('模拟模式不支持真实额度划拨');
+  return request<QuotaAllocation>({ url: fillPath(EP.dealer.customerAllocation, { id: userId }), method: 'POST', data: payload });
+}
+
+export async function fetchCustomerBalance(userId: number): Promise<number> {
+  if (USE_MOCK) return delay(0);
+  const result = await request<{ user_id: number; quota: number }>({ url: fillPath(EP.dealer.customerBalance, { id: userId }) });
+  return result.quota;
+}
+
+export async function fetchQuotaTransactions(page = 1): Promise<{ items: QuotaTransaction[]; total: number }> {
+  if (USE_MOCK) return delay({ items: [], total: 0 });
+  return request<{ items: QuotaTransaction[]; total: number }>({ url: EP.dealer.quotaTransactions, params: { page, page_size: 20 } });
+}
+
 /**
  * 客户端可排的列。
  *
@@ -328,8 +364,8 @@ export interface CustomerQuery {
   /**
    * 是否顺带合并用量数据。
    *
-   * 后端 /users 不带额度，「剩余额度 / 累计消耗 / 请求数」三列只能从
-   * billing/summary 拿。合并要多发一个请求，列表页需要、详情页不需要，
+   * 老后端 /users 不带本月用量，请求数只能从 billing/summary 补。
+   * 合并要多发一个请求，列表页需要、详情页不需要,
    * 所以做成开关而不是无条件执行。
    *
    * ★ 后端升级后 /users 会直接返回 used_quota / request_count，
@@ -364,6 +400,8 @@ interface PartnerUserRow {
   used_quota?: number;
   request_count?: number;
   used_amount_cny?: number;
+  balance_quota?: number;
+  lifetime_used_quota?: number;
 }
 
 /**
@@ -389,6 +427,8 @@ function toCustomer(u: PartnerUserRow): Customer {
     used_quota: u.used_quota,
     request_count: u.request_count,
     used_amount_cny: u.used_amount_cny,
+    balance_quota: u.balance_quota,
+    lifetime_used_quota: u.lifetime_used_quota,
   };
 }
 

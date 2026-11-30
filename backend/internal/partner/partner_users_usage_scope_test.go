@@ -45,7 +45,7 @@ func buildUsageFixture(t *testing.T, name string) *gorm.DB {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func buildUsageSortFixture(t *testing.T, name string) *gorm.DB {
 	if err := db.Exec(`CREATE TABLE users (
 		id integer primary key, merchant_id integer, username text, display_name text,
 		email text, phone text, role integer, status integer, created_time datetime,
-		deleted_at datetime
+		deleted_at datetime, quota bigint DEFAULT 0, used_quota bigint DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}

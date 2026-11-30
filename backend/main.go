@@ -90,12 +90,17 @@ func buildRouter() *gin.Engine {
 	ready := auth.Group("")
 	ready.Use(partner.PartnerReady())
 	ready.GET("/users", partner.PartnerUsersAPI)
+	ready.GET("/quota", partner.PartnerQuotaAPI)
+	ready.GET("/quota/transactions", partner.PartnerQuotaTransactionsAPI)
+	ready.GET("/users/:id/quota", partner.PartnerUserQuotaAPI)
+	ready.POST("/users/:id/allocations", partner.PartnerAllocateAPI)
 	// models 必须排在 /logs 之前：gin 的路由树里 "/logs/models" 是独立静态段，
 	// 但先注册更保险，避免后续有人给 /logs 加 /:id 这类参数路由时把它吃掉。
 	ready.GET("/logs/models", partner.PartnerLogModelsAPI)
 	ready.GET("/logs", partner.PartnerLogsAPI)
 	ready.GET("/daily-trend", partner.PartnerDailyTrendAPI)
 	ready.GET("/billing/summary", partner.PartnerBillingSummaryAPI)
+	ready.GET("/billing/lifetime", partner.PartnerLifetimeConsumptionAPI)
 	/*
 	 * 品牌白标：读写 lc_distribution_merchants 的 brand_* 列。
 	 * 这张表同时被 lynxtonapi 的站点身份体系（siteauth）使用，所以这里写进去的
@@ -192,6 +197,9 @@ func main() {
 	}
 	model.DB = db
 	model.LOG_DB = db
+	if err := partner.ConfigureQuotaCache(os.Getenv("REDIS_CONN_STRING")); err != nil {
+		log.Fatalf("quota cache configuration failed: %v", err)
+	}
 	common.PublicModelNameMapper = common.PublicNameForModelID
 	sqlDB, err := db.DB()
 	if err != nil {
