@@ -5,6 +5,7 @@ import {
   Input,
   Modal,
   Segmented,
+  Select,
   Table,
   Tag,
   Tooltip,
@@ -45,6 +46,12 @@ export default function Customers() {
   const [keyword, setKeyword] = useState('');
   const [poolQuota, setPoolQuota] = useState<number | null>(null);
   const [allocationTarget, setAllocationTarget] = useState<Customer | null>(null);
+  const [discountTarget, setDiscountTarget] = useState<Customer | null>(null);
+  const [discountData, setDiscountData] = useState<dealerApi.PersonalModelDiscounts | null>(null);
+  const [discountLoading, setDiscountLoading] = useState(false);
+  const [discountModel, setDiscountModel] = useState('');
+  const [discountPercent, setDiscountPercent] = useState('100');
+  const [discountNote, setDiscountNote] = useState('');
   const [customerBalance, setCustomerBalance] = useState<number | null>(null);
   const [allocationAmount, setAllocationAmount] = useState('');
   const [allocationRemark, setAllocationRemark] = useState('');
@@ -184,6 +191,62 @@ export default function Customers() {
       Modal.success({ title: '划拨成功', content: `交易号：${transaction.operation_id}；用户余额 ${formatQuotaAsMoney(transaction.user_balance_before, 4)} → ${formatQuotaAsMoney(transaction.user_balance_after, 4)}；商户池余额 ${formatQuotaAsMoney(transaction.merchant_balance_before, 4)} → ${formatQuotaAsMoney(transaction.merchant_balance_after, 4)}` });
     } catch (err) { notifyApiError(err, '划拨失败，请使用原交易号重试'); }
     finally { setAllocationSaving(false); }
+  };
+
+  const showDiscounts = async (customer: Customer) => {
+    setDiscountLoading(true);
+    try {
+      const data = await dealerApi.fetchPersonalModelDiscounts(customer.id);
+      setDiscountTarget(customer);
+      setDiscountData(data);
+      setDiscountModel('');
+      setDiscountPercent('100');
+      setDiscountNote('');
+    } catch (err) { notifyApiError(err, '读取个人模型折扣失败'); }
+    finally { setDiscountLoading(false); }
+  };
+
+  const saveDiscount = async () => {
+    if (!discountTarget) return;
+    const model = discountModel.trim();
+    const percent = discountPercent.trim();
+    if (!model || model.length > 128 || !/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(percent) || Number(percent) <= 0 || Number(percent) > 200) {
+      notifyApiError(new Error('请输入模型名称和大于 0、不超过 200% 的比例（最多 4 位小数）'));
+      return;
+    }
+    const allowedModel = discountData?.available_models.find((item) => item.model_name === model);
+    if (!allowedModel) { notifyApiError(new Error('请选择主站已授权的目录模型')); return; }
+    const rate = (Number(percent) / 100).toFixed(6);
+    if (Number(rate) < Number(allowedModel.min_rate)) {
+      notifyApiError(new Error(`不得低于该模型的平台下限 ${Number(allowedModel.min_rate) * 100}%`));
+      return;
+    }
+    const submit = async () => {
+      setDiscountLoading(true);
+      try {
+        await dealerApi.setPersonalModelDiscount(discountTarget.id, { model_name: model, rate, note: discountNote.trim() });
+        setDiscountData(await dealerApi.fetchPersonalModelDiscounts(discountTarget.id));
+        setDiscountModel('');
+        setDiscountNote('');
+      } catch (err) { notifyApiError(err, '保存个人模型折扣失败'); }
+      finally { setDiscountLoading(false); }
+    };
+    if (Number(percent) > 100) {
+      Modal.confirm({ title: '确认高于原价计费', content: `该客户使用 ${model} 将按原价的 ${percent}% 扣费。`, onOk: submit });
+    } else { await submit(); }
+  };
+
+  const disableDiscount = (rule: dealerApi.PersonalModelDiscount) => {
+    if (!discountTarget) return;
+    const userId = discountTarget.id;
+    Modal.confirm({ title: `停用 ${rule.model_name} 折扣？`, onOk: async () => {
+      setDiscountLoading(true);
+      try {
+        await dealerApi.disablePersonalModelDiscount(userId, rule.model_name);
+        setDiscountData(await dealerApi.fetchPersonalModelDiscounts(userId));
+      } catch (err) { notifyApiError(err, '停用个人模型折扣失败'); }
+      finally { setDiscountLoading(false); }
+    }});
   };
 
   const columns: TableColumnsType<Customer> = useMemo(
@@ -331,7 +394,7 @@ export default function Customers() {
           <Tag color={s === 1 ? 'success' : 'error'}>{s === 1 ? '正常' : '已禁用'}</Tag>
         ),
       },
-      ...(hasPool ? [{ title: '操作', width: 110, render: (_: unknown, customer: Customer) => customer.status === 1 ? <Button type="link" onClick={() => showAllocation(customer)}>划拨额度</Button> : '—' }] : []),
+      ...(hasPool ? [{ title: '操作', width: 190, render: (_: unknown, customer: Customer) => <><Button type="link" onClick={() => void showDiscounts(customer)}>模型折扣</Button>{customer.status === 1 && <Button type="link" onClick={() => showAllocation(customer)}>划拨额度</Button>}</> }] : []),
     ],
     /*
      * ★ sortField / sortOrder 必须在这里，否则排序箭头不会亮。
@@ -406,7 +469,7 @@ export default function Customers() {
           dataSource: rows,
           loading,
           size: 'middle',
-          scroll: { x: 1240 },
+          scroll: { x: 1330 },
           locale: { emptyText: <AppEmpty icon="👥" message="还没有客户" /> },
           /*
            * ★ 排序走这里，不是 columns 里的比较函数。
@@ -451,6 +514,22 @@ export default function Customers() {
         }}
       />
 
+      <Modal open={Boolean(discountTarget)} title={`个人模型折扣：${discountTarget?.display_name || ''}`} onCancel={() => setDiscountTarget(null)} footer={null} width={780}>
+        <Text>仅能配置主站授权的目录模型，最高 200%；个人规则仅作用于个人钱包调用扣费。</Text>
+        <div style={{ marginTop: 8 }}>当前模型最低计费比例：{discountData?.available_models.find((item) => item.model_name === discountModel) ? `${Number(discountData.available_models.find((item) => item.model_name === discountModel)!.min_rate) * 100}%` : '请选择模型'}</div>
+        <div style={{ display: 'flex', gap: 8, margin: '16px 0', flexWrap: 'wrap' }}>
+          <Select placeholder="选择目录模型" showSearch optionFilterProp="label" value={discountModel || undefined} onChange={setDiscountModel} style={{ width: 240 }} options={(discountData?.available_models ?? []).map((item) => ({ value: item.model_name, label: item.model_name }))} />
+          <Input placeholder="计费比例" value={discountPercent} onChange={(event) => setDiscountPercent(event.target.value)} suffix="%" style={{ width: 150 }} />
+          <Input placeholder="备注" value={discountNote} onChange={(event) => setDiscountNote(event.target.value)} style={{ width: 200 }} maxLength={500} />
+          <Button type="primary" loading={discountLoading} onClick={() => void saveDiscount()}>保存</Button>
+        </div>
+        <Table rowKey="id" loading={discountLoading} dataSource={discountData?.items ?? []} pagination={false} columns={[
+          { title: '模型', dataIndex: 'model_name' },
+          { title: '计费比例', dataIndex: 'rate', render: (rate: string) => `${Number(rate) * 100}%` },
+          { title: '备注', dataIndex: 'note' },
+          { title: '操作', render: (_: unknown, rule: dealerApi.PersonalModelDiscount) => <Button type="link" danger onClick={() => disableDiscount(rule)}>停用</Button> },
+        ]} />
+      </Modal>
       <Modal open={Boolean(allocationTarget)} title={`向 ${allocationTarget?.display_name || ''} 划拨额度`} onCancel={() => setAllocationTarget(null)} onOk={() => void submitAllocation()} confirmLoading={allocationSaving} okText="确认划拨" destroyOnClose>
         <p>从商户总池扣除后，额度直接进入用户个人钱包。当前池余额：{poolQuota === null ? '—' : formatQuotaAsMoney(poolQuota, 4)}；用户余额：{customerBalance === null ? '—' : formatQuotaAsMoney(customerBalance, 4)}</p>
         <Input value={allocationAmount} maxLength={18} onChange={(e) => setAllocationAmount(e.target.value)} placeholder="人民币金额，例如 100.00" style={{ marginBottom: 12 }} />
