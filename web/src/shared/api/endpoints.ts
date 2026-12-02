@@ -42,6 +42,8 @@ export const EP = {
     quotaTransactions: '/api/partner/quota/transactions',
     customerAllocation: '/api/partner/users/:id/allocations',
     customerBalance: '/api/partner/users/:id/quota',
+    customerModelDiscounts: '/api/partner/users/:id/model-discounts',
+    customerModelDiscountDisable: '/api/partner/users/:id/model-discounts/disable',
     /*
      * 新建客户。
      *
