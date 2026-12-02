@@ -22,6 +22,7 @@ var personalRatePattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})
 var errModelDiscountNotGranted = errors.New("该模型未获主站折扣授权")
 
 type personalDiscountRule struct {
+	CatalogModelID      int64     `json:"catalog_model_id" gorm:"column:catalog_model_id"`
 	CreatedByMerchantID int64     `json:"-" gorm:"column:created_by_merchant_id"`
 	ID                  int64     `json:"id" gorm:"column:id"`
 	MerchantID          int64     `json:"merchant_id" gorm:"column:merchant_id"`
@@ -40,9 +41,9 @@ type availableDiscountModel struct {
 }
 
 type personalDiscountInput struct {
-	ModelName string `json:"model_name"`
-	Rate      string `json:"rate"`
-	Note      string `json:"note"`
+	CatalogModelID int64  `json:"catalog_model_id"`
+	Rate           string `json:"rate"`
+	Note           string `json:"note"`
 }
 
 func parsePersonalRate(value string) (*big.Rat, bool) {
@@ -82,19 +83,19 @@ func PartnerPersonalDiscountsAPI(c *gin.Context) {
 	}
 	available := make([]availableDiscountModel, 0)
 	if err := model.DB.Table("lc_distribution_merchant_model_discount_grants AS g").
-		Select("g.catalog_model_id, g.model_name, g.min_rate").
-		Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id AND c.display_name = g.model_name").
+		Select("g.catalog_model_id, c.display_name AS model_name, g.min_rate").
+		Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id").
 		Where("g.merchant_id = ? AND c.deleted_at IS NULL AND c.enabled = ? AND c.callable = ? AND c.listed = ?", merchantID, true, true, true).
-		Order("g.model_name").Find(&available).Error; err != nil {
+		Order("c.display_name").Find(&available).Error; err != nil {
 		partnerError(c, http.StatusInternalServerError, "查询商户可配置模型失败")
 		return
 	}
 	items := make([]personalDiscountRule, 0)
 	if err := model.DB.Table("lc_distribution_user_model_discount_rules AS r").
-		Select("r.*").Joins("JOIN lc_distribution_merchant_model_discount_grants AS g ON g.merchant_id = r.merchant_id AND g.model_name = r.model_name").
-		Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id AND c.display_name = g.model_name").
+		Select("r.id, r.merchant_id, r.user_id, r.catalog_model_id, c.display_name AS model_name, r.rate, r.note, r.effective_from, r.created_at, r.created_by_merchant_id").Joins("JOIN lc_distribution_merchant_model_discount_grants AS g ON g.merchant_id = r.merchant_id AND g.catalog_model_id = r.catalog_model_id").
+		Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id").
 		Where("r.merchant_id = ? AND r.user_id = ? AND r.effective_to IS NULL AND c.deleted_at IS NULL AND c.enabled = ? AND c.callable = ? AND c.listed = ?", merchantID, userID, true, true, true).
-		Order("r.model_name").Find(&items).Error; err != nil {
+		Order("c.display_name, r.id").Find(&items).Error; err != nil {
 		partnerError(c, http.StatusInternalServerError, "查询模型折扣失败")
 		return
 	}
@@ -111,12 +112,11 @@ func PartnerSetPersonalDiscountAPI(c *gin.Context) {
 		partnerError(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
-	input.ModelName = strings.TrimSpace(input.ModelName)
 	input.Rate = strings.TrimSpace(input.Rate)
 	input.Note = strings.TrimSpace(input.Note)
 	rate, valid := parsePersonalRate(input.Rate)
-	if !valid || input.ModelName == "" || len(input.ModelName) > 200 || len(input.Note) > 500 {
-		partnerError(c, http.StatusBadRequest, "模型名称、比例或备注无效")
+	if !valid || input.CatalogModelID <= 0 || len(input.Note) > 500 {
+		partnerError(c, http.StatusBadRequest, "目录模型、比例或备注无效")
 		return
 	}
 	var saved personalDiscountRule
@@ -144,9 +144,9 @@ func PartnerSetPersonalDiscountAPI(c *gin.Context) {
 		}
 		var grant availableDiscountModel
 		if err := tx.Table("lc_distribution_merchant_model_discount_grants AS g").
-			Select("g.catalog_model_id, g.model_name, g.min_rate").
-			Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id AND c.display_name = g.model_name").
-			Where("g.merchant_id = ? AND g.model_name = ? AND c.deleted_at IS NULL AND c.enabled = ? AND c.callable = ? AND c.listed = ?", merchantID, input.ModelName, true, true, true).
+			Select("g.catalog_model_id, c.display_name AS model_name, g.min_rate").
+			Joins("JOIN lc_model_catalog AS c ON c.id = g.catalog_model_id").
+			Where("g.merchant_id = ? AND g.catalog_model_id = ? AND c.deleted_at IS NULL AND c.enabled = ? AND c.callable = ? AND c.listed = ?", merchantID, input.CatalogModelID, true, true, true).
 			Take(&grant).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errModelDiscountNotGranted
@@ -159,7 +159,7 @@ func PartnerSetPersonalDiscountAPI(c *gin.Context) {
 		}
 		now := time.Now()
 		var old personalDiscountRule
-		oldErr := tx.Table("lc_distribution_user_model_discount_rules").Where("merchant_id = ? AND user_id = ? AND model_name = ? AND effective_to IS NULL", merchantID, userID, input.ModelName).Take(&old).Error
+		oldErr := tx.Table("lc_distribution_user_model_discount_rules").Where("merchant_id = ? AND user_id = ? AND catalog_model_id = ? AND effective_to IS NULL", merchantID, userID, input.CatalogModelID).Take(&old).Error
 		if oldErr != nil && !errors.Is(oldErr, gorm.ErrRecordNotFound) {
 			return oldErr
 		}
@@ -168,11 +168,11 @@ func PartnerSetPersonalDiscountAPI(c *gin.Context) {
 				return err
 			}
 		}
-		saved = personalDiscountRule{CreatedByMerchantID: merchantID, MerchantID: merchantID, UserID: userID, ModelName: input.ModelName, Rate: input.Rate, Note: input.Note, EffectiveFrom: now, CreatedAt: now}
+		saved = personalDiscountRule{CreatedByMerchantID: merchantID, MerchantID: merchantID, UserID: userID, CatalogModelID: grant.CatalogModelID, ModelName: grant.ModelName, Rate: input.Rate, Note: input.Note, EffectiveFrom: now, CreatedAt: now}
 		if err := tx.Table("lc_distribution_user_model_discount_rules").Create(&saved).Error; err != nil {
 			return err
 		}
-		detail, _ := json.Marshal(map[string]any{"merchant_id": merchantID, "user_id": userID, "model_name": input.ModelName, "before": old.Rate, "after": input.Rate, "rule_id": saved.ID})
+		detail, _ := json.Marshal(map[string]any{"merchant_id": merchantID, "user_id": userID, "catalog_model_id": grant.CatalogModelID, "model_name": grant.ModelName, "before": old.Rate, "after": input.Rate, "rule_id": saved.ID})
 		return tx.Table("lc_audit_logs").Create(map[string]any{"user_id": nil, "username": merchant.MerchantCode, "action": "set", "resource": "personal_model_discount", "resource_id": fmt.Sprint(saved.ID), "detail": string(detail), "ip": c.ClientIP(), "user_agent": c.Request.UserAgent(), "created_at": time.Now().Unix()}).Error
 	})
 	if err != nil {
@@ -200,15 +200,14 @@ func PartnerDisablePersonalDiscountAPI(c *gin.Context) {
 		return
 	}
 	var input struct {
-		ModelName string `json:"model_name"`
+		CatalogModelID int64 `json:"catalog_model_id"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		partnerError(c, http.StatusBadRequest, "请求参数错误")
 		return
 	}
-	input.ModelName = strings.TrimSpace(input.ModelName)
-	if input.ModelName == "" {
-		partnerError(c, http.StatusBadRequest, "模型名称不能为空")
+	if input.CatalogModelID <= 0 {
+		partnerError(c, http.StatusBadRequest, "目录模型 ID 无效")
 		return
 	}
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -231,13 +230,13 @@ func PartnerDisablePersonalDiscountAPI(c *gin.Context) {
 			return gorm.ErrRecordNotFound
 		}
 		var rule personalDiscountRule
-		if err := tx.Table("lc_distribution_user_model_discount_rules").Where("merchant_id = ? AND user_id = ? AND model_name = ? AND effective_to IS NULL", merchantID, userID, input.ModelName).Take(&rule).Error; err != nil {
+		if err := tx.Table("lc_distribution_user_model_discount_rules").Where("merchant_id = ? AND user_id = ? AND catalog_model_id = ? AND effective_to IS NULL", merchantID, userID, input.CatalogModelID).Take(&rule).Error; err != nil {
 			return err
 		}
 		if err := tx.Table("lc_distribution_user_model_discount_rules").Where("id = ?", rule.ID).Update("effective_to", time.Now()).Error; err != nil {
 			return err
 		}
-		detail, _ := json.Marshal(map[string]any{"merchant_id": merchantID, "user_id": userID, "model_name": input.ModelName, "before": rule.Rate, "after": nil, "rule_id": rule.ID})
+		detail, _ := json.Marshal(map[string]any{"merchant_id": merchantID, "user_id": userID, "catalog_model_id": rule.CatalogModelID, "model_name": rule.ModelName, "before": rule.Rate, "after": nil, "rule_id": rule.ID})
 		return tx.Table("lc_audit_logs").Create(map[string]any{"user_id": nil, "username": merchant.MerchantCode, "action": "disable", "resource": "personal_model_discount", "resource_id": fmt.Sprint(rule.ID), "detail": string(detail), "ip": c.ClientIP(), "user_agent": c.Request.UserAgent(), "created_at": time.Now().Unix()}).Error
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {

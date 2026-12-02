@@ -49,7 +49,7 @@ export default function Customers() {
   const [discountTarget, setDiscountTarget] = useState<Customer | null>(null);
   const [discountData, setDiscountData] = useState<dealerApi.PersonalModelDiscounts | null>(null);
   const [discountLoading, setDiscountLoading] = useState(false);
-  const [discountModel, setDiscountModel] = useState('');
+  const [discountModel, setDiscountModel] = useState<number | undefined>();
   const [discountPercent, setDiscountPercent] = useState('100');
   const [discountNote, setDiscountNote] = useState('');
   const [customerBalance, setCustomerBalance] = useState<number | null>(null);
@@ -199,7 +199,7 @@ export default function Customers() {
       const data = await dealerApi.fetchPersonalModelDiscounts(customer.id);
       setDiscountTarget(customer);
       setDiscountData(data);
-      setDiscountModel('');
+      setDiscountModel(undefined);
       setDiscountPercent('100');
       setDiscountNote('');
     } catch (err) { notifyApiError(err, '读取个人模型折扣失败'); }
@@ -208,13 +208,13 @@ export default function Customers() {
 
   const saveDiscount = async () => {
     if (!discountTarget) return;
-    const model = discountModel.trim();
+    const catalogModelId = discountModel;
     const percent = discountPercent.trim();
-    if (!model || model.length > 128 || !/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(percent) || Number(percent) <= 0 || Number(percent) > 200) {
-      notifyApiError(new Error('请输入模型名称和大于 0、不超过 200% 的比例（最多 4 位小数）'));
+    if (!catalogModelId || !/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(percent) || Number(percent) <= 0 || Number(percent) > 200) {
+      notifyApiError(new Error('请选择模型并输入大于 0、不超过 200% 的比例（最多 4 位小数）'));
       return;
     }
-    const allowedModel = discountData?.available_models.find((item) => item.model_name === model);
+    const allowedModel = discountData?.available_models.find((item) => item.catalog_model_id === catalogModelId);
     if (!allowedModel) { notifyApiError(new Error('请选择主站已授权的目录模型')); return; }
     const rate = (Number(percent) / 100).toFixed(6);
     if (Number(rate) < Number(allowedModel.min_rate)) {
@@ -224,15 +224,15 @@ export default function Customers() {
     const submit = async () => {
       setDiscountLoading(true);
       try {
-        await dealerApi.setPersonalModelDiscount(discountTarget.id, { model_name: model, rate, note: discountNote.trim() });
+        await dealerApi.setPersonalModelDiscount(discountTarget.id, { catalog_model_id: catalogModelId, rate, note: discountNote.trim() });
         setDiscountData(await dealerApi.fetchPersonalModelDiscounts(discountTarget.id));
-        setDiscountModel('');
+        setDiscountModel(undefined);
         setDiscountNote('');
       } catch (err) { notifyApiError(err, '保存个人模型折扣失败'); }
       finally { setDiscountLoading(false); }
     };
     if (Number(percent) > 100) {
-      Modal.confirm({ title: '确认高于原价计费', content: `该客户使用 ${model} 将按原价的 ${percent}% 扣费。`, onOk: submit });
+      Modal.confirm({ title: '确认高于原价计费', content: `该客户使用 ${allowedModel.model_name} 将按原价的 ${percent}% 扣费。`, onOk: submit });
     } else { await submit(); }
   };
 
@@ -242,7 +242,7 @@ export default function Customers() {
     Modal.confirm({ title: `停用 ${rule.model_name} 折扣？`, onOk: async () => {
       setDiscountLoading(true);
       try {
-        await dealerApi.disablePersonalModelDiscount(userId, rule.model_name);
+        await dealerApi.disablePersonalModelDiscount(userId, rule.catalog_model_id);
         setDiscountData(await dealerApi.fetchPersonalModelDiscounts(userId));
       } catch (err) { notifyApiError(err, '停用个人模型折扣失败'); }
       finally { setDiscountLoading(false); }
@@ -516,9 +516,9 @@ export default function Customers() {
 
       <Modal open={Boolean(discountTarget)} title={`个人模型折扣：${discountTarget?.display_name || ''}`} onCancel={() => setDiscountTarget(null)} footer={null} width={780}>
         <Text>仅能配置主站授权的目录模型，最高 200%；个人规则仅作用于个人钱包调用扣费。</Text>
-        <div style={{ marginTop: 8 }}>当前模型最低计费比例：{discountData?.available_models.find((item) => item.model_name === discountModel) ? `${Number(discountData.available_models.find((item) => item.model_name === discountModel)!.min_rate) * 100}%` : '请选择模型'}</div>
+        <div style={{ marginTop: 8 }}>当前模型最低计费比例：{discountData?.available_models.find((item) => item.catalog_model_id === discountModel) ? `${Number(discountData.available_models.find((item) => item.catalog_model_id === discountModel)!.min_rate) * 100}%` : '请选择模型'}</div>
         <div style={{ display: 'flex', gap: 8, margin: '16px 0', flexWrap: 'wrap' }}>
-          <Select placeholder="选择目录模型" showSearch optionFilterProp="label" value={discountModel || undefined} onChange={setDiscountModel} style={{ width: 240 }} options={(discountData?.available_models ?? []).map((item) => ({ value: item.model_name, label: item.model_name }))} />
+          <Select placeholder="选择目录模型" showSearch optionFilterProp="label" value={discountModel || undefined} onChange={setDiscountModel} style={{ width: 240 }} options={(discountData?.available_models ?? []).map((item) => ({ value: item.catalog_model_id, label: item.model_name }))} />
           <Input placeholder="计费比例" value={discountPercent} onChange={(event) => setDiscountPercent(event.target.value)} suffix="%" style={{ width: 150 }} />
           <Input placeholder="备注" value={discountNote} onChange={(event) => setDiscountNote(event.target.value)} style={{ width: 200 }} maxLength={500} />
           <Button type="primary" loading={discountLoading} onClick={() => void saveDiscount()}>保存</Button>

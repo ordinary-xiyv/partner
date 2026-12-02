@@ -38,7 +38,7 @@ func TestPartnerPersonalDiscountRequiresGrantedCatalogModel(t *testing.T) {
 		`CREATE TABLE lc_user_ext (user_id integer, account_type text, org_id integer)`,
 		`CREATE TABLE lc_model_catalog (id integer primary key, display_name text, deleted_at datetime, enabled boolean, callable boolean, listed boolean)`,
 		`CREATE TABLE lc_distribution_merchant_model_discount_grants (merchant_id integer, catalog_model_id integer, model_name text, min_rate numeric)`,
-		`CREATE TABLE lc_distribution_user_model_discount_rules (id integer primary key autoincrement, merchant_id integer, user_id integer, model_name text, rate numeric, note text, effective_from datetime, effective_to datetime, created_by_merchant_id integer NOT NULL, created_at datetime, updated_at datetime default CURRENT_TIMESTAMP)`,
+		`CREATE TABLE lc_distribution_user_model_discount_rules (id integer primary key autoincrement, merchant_id integer, user_id integer, catalog_model_id integer, model_name text, rate numeric, note text, effective_from datetime, effective_to datetime, created_by_merchant_id integer NOT NULL, created_at datetime, updated_at datetime default CURRENT_TIMESTAMP)`,
 		`CREATE TABLE lc_audit_logs (id integer primary key autoincrement, user_id integer, username text, action text, resource text, resource_id text, detail text, ip text, user_agent text, created_at integer)`,
 		`INSERT INTO lc_distribution_merchants (id, merchant_code) VALUES (2, 'partner-2')`,
 		`INSERT INTO lc_model_catalog (id, display_name, enabled, callable, listed) VALUES (7, 'model-a', 1, 1, 1)`,
@@ -59,27 +59,65 @@ func TestPartnerPersonalDiscountRequiresGrantedCatalogModel(t *testing.T) {
 		PartnerSetPersonalDiscountAPI(c)
 		return w.Code
 	}
-	equal(http.StatusForbidden, request(`{"model_name":"not-granted","rate":"0.9"}`))
-	equal(http.StatusConflict, request(`{"model_name":"model-a","rate":"0.7"}`))
-	equal(http.StatusOK, request(`{"model_name":"model-a","rate":"0.9"}`))
+	equal(http.StatusForbidden, request(`{"catalog_model_id":99,"rate":"0.9"}`))
+	equal(http.StatusConflict, request(`{"catalog_model_id":7,"rate":"0.7"}`))
+	equal(http.StatusOK, request(`{"catalog_model_id":7,"rate":"0.9"}`))
 	var creator int64
 	must(db.Table("lc_distribution_user_model_discount_rules").Select("created_by_merchant_id").Where("user_id = 10").Scan(&creator).Error)
 	equal(int64(2), creator)
+
+	list := func() ([]availableDiscountModel, []personalDiscountRule) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: "10"}}
+		c.Set("partner_merchant_id", int64(2))
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/partner/users/10/model-discounts", nil)
+		PartnerPersonalDiscountsAPI(c)
+		equal(http.StatusOK, w.Code)
+		var response struct {
+			Data struct {
+				AvailableModels []availableDiscountModel `json:"available_models"`
+				Items           []personalDiscountRule   `json:"items"`
+			} `json:"data"`
+		}
+		must(json.Unmarshal(w.Body.Bytes(), &response))
+		return response.Data.AvailableModels, response.Data.Items
+	}
+	available, items := list()
+	equal(1, len(available))
+	equal("model-a", available[0].ModelName)
+	equal(1, len(items))
+	equal(int64(7), items[0].CatalogModelID)
+	equal(http.StatusBadRequest, request(`{"model_name":"model-a","rate":"0.9"}`))
+	must(db.Exec("UPDATE lc_model_catalog SET display_name='model-b' WHERE id=7").Error)
+	available, items = list()
+	equal("model-b", available[0].ModelName)
+	equal("model-b", items[0].ModelName)
+	// Reusing the former name must create a separate product rule, not replace ID 7.
+	must(db.Exec("INSERT INTO lc_model_catalog VALUES (8,'model-a',NULL,1,1,1)").Error)
+	must(db.Exec("INSERT INTO lc_distribution_merchant_model_discount_grants VALUES (2,8,'model-a',0.8)").Error)
+	equal(http.StatusOK, request(`{"catalog_model_id":8,"rate":"0.85"}`))
+	_, items = list()
+	equal(2, len(items))
+	equal(http.StatusOK, request(`{"catalog_model_id":7,"rate":"0.95"}`))
+	var current int64
+	must(db.Table("lc_distribution_user_model_discount_rules").Where("user_id=10 AND effective_to IS NULL").Count(&current).Error)
+	equal(int64(2), current)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: "10"}}
 	c.Set("partner_merchant_id", int64(2))
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/partner/users/10/model-discounts", nil)
-	PartnerPersonalDiscountsAPI(c)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/partner/users/10/model-discounts/disable", strings.NewReader(`{"catalog_model_id":7}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	PartnerDisablePersonalDiscountAPI(c)
 	equal(http.StatusOK, w.Code)
-	var response struct {
-		Data struct {
-			AvailableModels []availableDiscountModel `json:"available_models"`
-			Items           []personalDiscountRule   `json:"items"`
-		} `json:"data"`
-	}
-	must(json.Unmarshal(w.Body.Bytes(), &response))
-	equal(1, len(response.Data.AvailableModels))
-	equal("model-a", response.Data.AvailableModels[0].ModelName)
-	equal(1, len(response.Data.Items))
+	_, items = list()
+	equal(1, len(items))
+	equal(int64(8), items[0].CatalogModelID)
+	must(db.Exec("UPDATE lc_user_ext SET account_type='enterprise' WHERE user_id=10").Error)
+	equal(http.StatusConflict, request(`{"catalog_model_id":8,"rate":"0.9"}`))
+	must(db.Exec("UPDATE lc_user_ext SET account_type='individual' WHERE user_id=10").Error)
+	must(db.Exec("UPDATE users SET merchant_id=3 WHERE id=10").Error)
+	equal(http.StatusNotFound, request(`{"catalog_model_id":8,"rate":"0.9"}`))
 }
