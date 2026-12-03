@@ -333,6 +333,7 @@ export async function allocateCustomer(userId: number, payload: { operation_id: 
 }
 
 export interface PersonalModelDiscount {
+  catalog_model_id: number;
   id: number;
   model_name: string;
   rate: string;
@@ -352,13 +353,13 @@ export async function fetchPersonalModelDiscounts(userId: number): Promise<Perso
   if (USE_MOCK) return delay({ available_models: [], items: [] });
   return request<PersonalModelDiscounts>({ url: fillPath(EP.dealer.customerModelDiscounts, { id: userId }) });
 }
-export async function setPersonalModelDiscount(userId: number, data: { model_name: string; rate: string; note: string }): Promise<void> {
+export async function setPersonalModelDiscount(userId: number, data: { catalog_model_id: number; rate: string; note: string }): Promise<void> {
   if (USE_MOCK) return delay(undefined);
   await request({ url: fillPath(EP.dealer.customerModelDiscounts, { id: userId }), method: 'PUT', data });
 }
-export async function disablePersonalModelDiscount(userId: number, modelName: string): Promise<void> {
+export async function disablePersonalModelDiscount(userId: number, catalogModelId: number): Promise<void> {
   if (USE_MOCK) return delay(undefined);
-  await request({ url: fillPath(EP.dealer.customerModelDiscountDisable, { id: userId }), method: 'POST', data: { model_name: modelName } });
+  await request({ url: fillPath(EP.dealer.customerModelDiscountDisable, { id: userId }), method: 'POST', data: { catalog_model_id: catalogModelId } });
 }
 
 export async function fetchCustomerBalance(userId: number): Promise<number> {
