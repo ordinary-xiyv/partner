@@ -12,6 +12,8 @@ export interface FormDrawerProps {
   /** 点击保存时触发，通常内部调用 form.submit() */
   onSubmit: () => void;
   loading?: boolean;
+  /** 禁止提交但仍允许取消（如自定义模型未选）。 */
+  submitDisabled?: boolean;
   children: ReactNode;
   /** 未传时：桌面 560px，移动端全宽 */
   width?: number | string;
@@ -55,6 +57,7 @@ export function FormDrawer({
   onClose,
   onSubmit,
   loading = false,
+  submitDisabled = false,
   children,
   width,
   submitText,
@@ -119,6 +122,7 @@ export function FormDrawer({
             {...modalFooterBtnPrimary}
             icon={<SaveOutlined />}
             loading={loading}
+            disabled={submitDisabled}
             onClick={onSubmit}
           >
             {submitText ?? t('save')}

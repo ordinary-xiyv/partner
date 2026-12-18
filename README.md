@@ -29,6 +29,14 @@
 - 一体化部署：`lynxtonapi/deploy/docker/nginx.user.conf` → `lynxtonapi-user-api:3000`
 - 独立商户站点：`lynxtonapi/deploy/distribution/nginx.merchant-site.conf.template` → `${SITE_API_ORIGIN}`
 
+### 客户站模型授权与令牌
+
+`web-user/` 已同步共享 user API 的分组继承与模型授权机制：Key 继承用户有效分组，客户创建令牌时不再选组；可选“全部授权模型”或指定模型白名单。“我的模型”和令牌创建候选读取 `GET /api/lynx/model-authorizations/mine`，只展示当前登录用户的授权，不使用伙伴模型折扣列表替代调用权限。
+
+模型广场的分组筛选用于查看报价，不指定调用渠道；实际费用由命中分组、模型定价及适用折扣共同决定。伙伴后台的商户折扣授权、客户归属及站点身份代理配置保持原逻辑；没有折扣授权不等于不能调用，有折扣授权也不自动授予调用权限。
+
+发布时部署兼容的共享 user API，再构建/发布 `web-user`。本站后端已增加旧客户站兼容：编辑令牌时省略或传入 null 的模型限制字段保留旧值，明确提交关闭才解除模型限制；仅启停令牌不修改模型限制。本轮客户端同步及兼容修复不新增数据库表或字段，不需要部署伙伴后台的新版本。
+
 ### 站点身份是硬门槛
 
 3002 上的登录类接口全部挂了 `siteauth.RequireSite()`，包括 `/api/lynx/auth/password-login`、`phone-login`、`email-login`、`phone-register` 等。请求必须带三个头：

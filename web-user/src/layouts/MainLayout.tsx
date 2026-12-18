@@ -183,6 +183,7 @@ function MainLayoutShell() {
       items: [
         { key: '/models', label: t('header.navModels'), icon: <AppstoreOutlined /> },
         { key: '/tokens', label: t('tokens'), icon: <KeyOutlined /> },
+        { key: '/my-models', label: t('myModels.title'), icon: <AppstoreOutlined /> },
         { key: '/logs', label: t('dashboard.callLogs'), icon: <BarChartOutlined /> },
         { key: '/docs/auth', label: t('docCenter.sidebarTitle'), icon: <ReadOutlined />, openInNewTab: true },
       ],

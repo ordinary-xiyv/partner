@@ -850,3 +850,16 @@ export async function siteLogoPutUpload(
   const etag = etagRaw?.replace(/^"|"$/g, '') ?? '';
   return { ok: true, etag };
 }
+
+export interface MyAuthorizedModel {
+  model_name: string;
+  category: string;
+  available: boolean;
+  status: 'available' | 'model_unavailable' | 'no_effective_group' | 'no_available_route';
+}
+export interface MyModelAuthorizations {
+  default_models: MyAuthorizedModel[];
+  limited_models: MyAuthorizedModel[];
+}
+export const getMyModelAuthorizations = () =>
+  API.get<{ success: boolean; message?: string; data: MyModelAuthorizations }>('/api/lynx/model-authorizations/mine');

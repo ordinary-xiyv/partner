@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import {
-  Button, Flex, Input, Segmented, Space, Table, Typography, theme,
+  Button, Flex, Input, Segmented, Space, Table, Tag, Tooltip, Typography, theme,
 } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +9,7 @@ import { useTableColumnVisibility } from '../../hooks/useTableColumnVisibility';
 import type { ManagedColumnType } from '../../utils/tableColumnVisibility';
 import { formatTime, renderAmount } from '../../utils';
 import { TableRowActions } from '../TableRowActions';
-import { parseChannelGroups } from '../channel/channelGroup';
+import { parseTokenModelLimits } from './tokenModelLimits';
 import {
   TOKEN_STATUS_ENABLED,
   getTokenQuotaUsagePercent,
@@ -63,11 +63,6 @@ function TokenStatusPill({ status }: { status: number }) {
   );
 }
 
-function formatGroup(token: Token): string {
-  const groups = parseChannelGroups(token.group);
-  if (groups.length === 0) return '—';
-  return groups.join(' / ');
-}
 
 /** 令牌列表表格（对齐设计稿） */
 export function TokenListTable({
@@ -108,10 +103,6 @@ export function TokenListTable({
         width: 260,
         render: (_: unknown, record) => {
           const metaBits: string[] = [];
-          if (record.group) {
-            const groups = parseChannelGroups(record.group);
-            if (groups[0]) metaBits.push(groups[0]);
-          }
           if (record.default) metaBits.push(t('tokenDefaultUse'));
           const expiringSoon = isTokenExpiringSoon(record);
           return (
@@ -151,11 +142,16 @@ export function TokenListTable({
         render: (_: unknown, record) => <TokenStatusPill status={record.status} />,
       },
       {
-        title: t('group'),
-        key: 'group',
-        width: 140,
-        ellipsis: true,
-        render: (_: unknown, record) => formatGroup(record),
+        title: t('apiKeyCreate.modelAccess'),
+        key: 'model_access',
+        width: 200,
+        render: (_: unknown, record) => {
+          if (!record.model_limits_enabled) return <Tooltip title={t('apiKeyCreate.allModelsHint')}><Tag color="success">{t('apiKeyCreate.allModelsShort')}</Tag></Tooltip>;
+          const names = parseTokenModelLimits(record.model_limits);
+          return <Tooltip title={<div style={{ maxHeight: 200, overflowY: 'auto', overflowWrap: 'anywhere' }}>{names.map((name) => <div key={name}>{name}</div>)}</div>}>
+            <Tag color="processing">{t('apiKeyCreate.selectedCount', { count: names.length })}</Tag>
+          </Tooltip>;
+        },
       },
       {
         title: t('tokenQuotaUsage'),
