@@ -1,3 +1,4 @@
+import { Button } from 'antd';
 import { notify } from '../ui/notify';
 import {notifyApiError, notifyApiSuccess, notifyApiErrorFromErr} from '../lib/notifyApi';
 import React, { useState, useEffect, useCallback } from 'react';
@@ -732,8 +733,8 @@ export default function Profile() {
                 <span className="profile-row__value">{user.username}</span>
               </div>
               <div className="profile-row">
-                <span className="profile-row__label">{t('group')}</span>
-                <span className="profile-row__value">{user.group || 'default'}</span>
+                <span className="profile-row__label">{t('apiKeyCreate.modelAccess')}</span>
+                <span className="profile-row__value"><Button type="link" style={{ padding: 0, height: 'auto' }} onClick={() => navigate('/my-models')}>{t('myModels.title')}</Button></span>
               </div>
               <p className="profile-hint" style={{ marginTop: 12 }}>{t('profile.systemUsernameHint')}</p>
               <div className="profile-field profile-field--inline">

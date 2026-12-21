@@ -17,6 +17,7 @@ const Home = lazy(() => import('./pages/HomePageGate'));
 const ModelPlazaPage = lazy(() => import('./pages/model-plaza/ModelPlazaPage'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Tokens = lazy(() => import('./pages/Tokens'));
+const MyModels = lazy(() => import('./pages/MyModels'));
 const Logs = lazy(() => import('./pages/Logs'));
 const TopUp = lazy(() => import('./pages/TopUp'));
 const Profile = lazy(() => import('./pages/Profile'));
@@ -247,6 +248,7 @@ export default function App() {
           >
             <Route path="/dashboard" element={<LazyPage><Dashboard /></LazyPage>} />
             <Route path="/tokens" element={<LazyPage><Tokens /></LazyPage>} />
+            <Route path="/my-models" element={<LazyPage><MyModels /></LazyPage>} />
             <Route path="/logs" element={<LazyPage><Logs /></LazyPage>} />
             <Route path="/topup" element={<TopUpRoute><LazyPage><TopUp /></LazyPage></TopUpRoute>} />
             <Route path="/organizations" element={<LazyPage><Organizations /></LazyPage>} />

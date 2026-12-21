@@ -1,32 +1,20 @@
-import {notifyApiError, notifyApiSuccess, notifyApiErrorFromErr} from '../../lib/notifyApi';
-import { FormDrawer } from '../../ui/FormDrawer';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Checkbox, Form, Input, InputNumber, Select, Switch, Typography } from 'antd';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Checkbox, Form, Input, InputNumber, Radio, Select, Switch, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { addToken, getSelectableGroups, getTokenKey, getTokens, updateToken } from '../../api';
-import {
-  buildGroupSelectOptions,
-  formatChannelGroups,
-  parseChannelGroups,
-  type GroupSelectOption,
-} from '../channel/channelGroup';
+import { FormDrawer } from '../../ui/FormDrawer';
+import { addToken, getTokenKey, getTokens, updateToken } from '../../api';
+import { notifyApiError, notifyApiSuccess, notifyApiErrorFromErr } from '../../lib/notifyApi';
 import { fromQuota, getCurrencySymbol, toQuota } from '../../utils';
 import { useQuotaPerUnit } from '../../contexts/StatusContext';
-import type { AdminGroup, Token } from '../../types';
+import type { Token } from '../../types';
+import { parseTokenIpWhitelist } from './tokenIpWhitelist';
+import { TokenModelLimitsFields } from './TokenModelLimitsFields';
+import { parseTokenModelLimits, serializeTokenModelLimits } from './tokenModelLimits';
+import { createDefaultTokenName, resolveTokenExpiry } from './tokenCreation';
+import './tokenCreation.css';
 
 const MAX_CREDIT_LIMIT = 1_000_000_000;
-
-const QUOTA_PRECISION = 4;
-const QUOTA_STEP = 0.01;
-
-const numberInputStyle: React.CSSProperties = {
-  width: '100%',
-  fontVariantNumeric: 'tabular-nums',
-  fontFeatureSettings: '"tnum"',
-};
-
 const EXPIRATION_OPTIONS = [
-  { labelKey: 'expireNever', value: -1 },
   { labelKey: 'expire1Day', value: 1 },
   { labelKey: 'expire7Days', value: 7 },
   { labelKey: 'expire30Days', value: 30 },
@@ -35,54 +23,26 @@ const EXPIRATION_OPTIONS = [
   { labelKey: 'expire365Days', value: 365 },
 ] as const;
 
-const RESET_OPTIONS = [
-  { labelKey: 'resetNever', value: '' },
-  { labelKey: 'resetDaily', value: 'daily' },
-  { labelKey: 'resetWeekly', value: 'weekly' },
-  { labelKey: 'resetMonthly', value: 'monthly' },
-] as const;
-
-function computeExpiryDate(days: number): string {
-  if (days <= 0) return '';
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return d.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  });
-}
-
-function computeExpiryTimestamp(days: number): number {
-  if (days <= 0) return -1;
-  return Math.floor(Date.now() / 1000) + days * 86400;
-}
-
 function resolveExpirationDays(token: Token): number {
-  if (token.expired_time === -1) return -1;
-  if (token.expired_time > 0) {
-    const remainDays = Math.ceil((token.expired_time - Date.now() / 1000) / 86400);
-    if (remainDays <= 0) return 30;
-    const positiveOptions = EXPIRATION_OPTIONS.filter((o) => o.value > 0);
-    return positiveOptions.reduce((prev, curr) =>
-      Math.abs(curr.value - remainDays) < Math.abs(prev.value - remainDays) ? curr : prev,
-    ).value;
-  }
-  return 30;
+  if (token.expired_time <= 0) return 30;
+  const remainDays = Math.max(1, Math.ceil((token.expired_time - Date.now() / 1000) / 86400));
+  return EXPIRATION_OPTIONS.reduce((prev, curr) =>
+    Math.abs(curr.value - remainDays) < Math.abs(prev.value - remainDays) ? curr : prev,
+  ).value;
 }
 
 type TokenFormValues = {
   name: string;
-  group: string;
+  ipMode: 'all' | 'whitelist';
+  allowIps?: string;
   creditLimit?: number;
-  unlimited: boolean;
-  resetPeriod: string;
+  quotaLimited: boolean;
+  expirationMode: 'never' | 'custom';
   expirationDays: number;
   isDefault: boolean;
   generateAKSK?: boolean;
+  restrictModels: boolean;
+  allowedModels: string[];
 };
 
 export interface TokenFormDrawerProps {
@@ -96,266 +56,199 @@ export interface TokenFormDrawerProps {
 }
 
 export function TokenFormDrawer({
-  open,
-  editingToken,
-  onClose,
-  onSuccess,
-  onCreated,
-  akskAvailable = false,
-  onAKSKCreated,
+  open, editingToken, onClose, onSuccess, onCreated, akskAvailable = false, onAKSKCreated,
 }: TokenFormDrawerProps) {
   const { t } = useTranslation();
+  const { token: themeToken } = theme.useToken();
   const qpu = useQuotaPerUnit();
   const [form] = Form.useForm<TokenFormValues>();
   const [submitting, setSubmitting] = useState(false);
-  const [groupsLoading, setGroupsLoading] = useState(false);
-  const [groupOptions, setGroupOptions] = useState<GroupSelectOption[]>([]);
-
-  const fetchGroupOptions = useCallback(async (currentGroup?: string): Promise<GroupSelectOption[]> => {
-    setGroupsLoading(true);
-    let options: GroupSelectOption[] = [];
-    try {
-      // 用户可选分组，与后端令牌鉴权规则一致
-      const res = await getSelectableGroups();
-      if (res.data.success) {
-        options = buildGroupSelectOptions(
-          (res.data.data || []) as AdminGroup[],
-          currentGroup ? [currentGroup] : undefined,
-          { trustServerFilter: true }, // 服务端已过滤，保留 auto 等项
-        );
-        setGroupOptions(options);
-      }
-    } catch {
-      /* ignore */
-    }
-    setGroupsLoading(false);
-    return options;
-  }, []);
-
-  const unlimited = Form.useWatch('unlimited', form) ?? true;
+  const submittingRef = useRef(false);
+  const modelLimitsEditedRef = useRef(false);
+  const expiryEditedRef = useRef(false);
+  const name = Form.useWatch('name', form) ?? '';
+  const quotaLimited = Form.useWatch('quotaLimited', form) ?? false;
+  const expirationMode = Form.useWatch('expirationMode', form) ?? 'never';
   const expirationDays = Form.useWatch('expirationDays', form) ?? 30;
-
-  const expiryPreview = useMemo(
-    () => computeExpiryDate(expirationDays),
-    [expirationDays],
-  );
-
+  const ipMode = Form.useWatch('ipMode', form) ?? 'all';
+  const restrictModels = Form.useWatch('restrictModels', form) ?? false;
+  const allowedModels: string[] = Form.useWatch('allowedModels', form) ?? [];
   const expirationSelectOptions = useMemo(
-    () => EXPIRATION_OPTIONS.map((opt) => ({ label: t(opt.labelKey), value: opt.value })),
-    [t],
+    () => EXPIRATION_OPTIONS.map((opt) => ({ label: t(opt.labelKey), value: opt.value })), [t],
   );
-
-  const resetSelectOptions = useMemo(
-    () => RESET_OPTIONS.map((opt) => ({ label: t(opt.labelKey), value: opt.value })),
-    [t],
-  );
+  const expiryTimestamp = resolveTokenExpiry(expirationMode, expirationDays, editingToken?.expired_time, expiryEditedRef.current);
 
   useEffect(() => {
     if (!open) return;
-    if (editingToken) {
-      const group = parseChannelGroups(editingToken.group)[0] ?? 'default';
-      form.setFieldsValue({
-        name: editingToken.name,
-        group,
-        unlimited: editingToken.unlimited_quota,
-        creditLimit: editingToken.unlimited_quota
-          ? undefined
-          : fromQuota(editingToken.remain_quota, qpu),
-        resetPeriod: '',
-        expirationDays: resolveExpirationDays(editingToken),
-        isDefault: editingToken.default ?? false,
-      });
-      void fetchGroupOptions(group);
-    } else {
-      form.resetFields();
-      form.setFieldsValue({
-        unlimited: true,
-        resetPeriod: '',
-        expirationDays: 30,
-        isDefault: false,
-        generateAKSK: false,
-      });
-      // 新建时令牌分组默认取白名单（服务端已按 lc_user_groups 过滤）的第一项，不再硬编码 default
-      void fetchGroupOptions().then((options) => {
-        const first = options.find((o) => o.value !== 'auto') ?? options[0];
-        if (first) {
-          form.setFieldValue('group', first.value);
-        }
-      });
-    }
-  }, [open, editingToken, form, qpu, fetchGroupOptions]);
+    modelLimitsEditedRef.current = false;
+    expiryEditedRef.current = false;
+    form.resetFields();
+    form.setFieldsValue(editingToken ? {
+      name: editingToken.name,
+      ipMode: editingToken.allow_ips?.trim() ? 'whitelist' : 'all',
+      allowIps: editingToken.allow_ips ?? '',
+      restrictModels: editingToken.model_limits_enabled ?? false,
+      allowedModels: parseTokenModelLimits(editingToken.model_limits),
+      quotaLimited: !editingToken.unlimited_quota,
+      creditLimit: editingToken.unlimited_quota ? undefined : fromQuota(editingToken.remain_quota, qpu),
+      expirationMode: editingToken.expired_time === -1 ? 'never' : 'custom',
+      expirationDays: resolveExpirationDays(editingToken),
+      isDefault: editingToken.default ?? false,
+      generateAKSK: false,
+    } : {
+      name: createDefaultTokenName(),
+      ipMode: 'all', allowIps: '', quotaLimited: false,
+      expirationMode: 'never', expirationDays: 30,
+      isDefault: false, generateAKSK: false, restrictModels: false, allowedModels: [],
+    });
+  }, [open, editingToken, form, qpu]);
 
-  const handleFinish = async (fv: TokenFormValues) => {
-    const name = fv.name.trim();
-    if (!name) {
-      notifyApiError(t('fieldRequired'));
+  const handleFinish = async (values: TokenFormValues) => {
+    if (submittingRef.current) return;
+    const keyName = values.name.trim();
+    if (!keyName) { notifyApiError(t('fieldRequired')); return; }
+    const whitelist = parseTokenIpWhitelist(values.ipMode === 'whitelist' ? values.allowIps : '', editingToken?.allow_ips);
+    if (!whitelist.valid) {
+      form.setFields([{ name: 'allowIps', errors: [t('tokenIpWhitelistInvalidLine', { line: whitelist.line })] }]);
       return;
     }
-    if (!fv.unlimited) {
-      const parsedLimit = Number(fv.creditLimit ?? 0);
-      if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
-        notifyApiError(t('operationFailed'));
-        return;
-      }
-      if (parsedLimit > MAX_CREDIT_LIMIT) {
-        notifyApiError(t('creditLimitTooLarge', { max: MAX_CREDIT_LIMIT }));
-        return;
+    if (values.ipMode === 'whitelist' && !whitelist.value.trim()) {
+      form.setFields([{ name: 'allowIps', errors: [t('apiKeyCreate.ipRequired')] }]); return;
+    }
+    if (values.quotaLimited) {
+      const limit = Number(values.creditLimit);
+      if (!Number.isFinite(limit) || limit < 0 || limit > MAX_CREDIT_LIMIT) {
+        form.setFields([{ name: 'creditLimit', errors: [t('apiKeyCreate.quotaInvalid')] }]); return;
       }
     }
-
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const payload: Record<string, unknown> = {
-        name,
-        group: formatChannelGroups(fv.group ? [fv.group] : []),
-        unlimited_quota: fv.unlimited,
-        expired_time: computeExpiryTimestamp(fv.expirationDays),
+        name: keyName,
+        allow_ips: whitelist.value,
+        unlimited_quota: !values.quotaLimited,
+        expired_time: resolveTokenExpiry(values.expirationMode, values.expirationDays, editingToken?.expired_time, expiryEditedRef.current),
         self_selectable: true,
-        default: fv.isDefault,
+        model_limits_enabled: values.restrictModels,
+        model_limits: serializeTokenModelLimits(values.restrictModels, values.allowedModels ?? [],
+          editingToken?.model_limits_enabled && !modelLimitsEditedRef.current ? editingToken.model_limits : undefined),
+        default: values.isDefault,
       };
-      if (!fv.unlimited && fv.creditLimit != null) {
-        payload.remain_quota = toQuota(Number(fv.creditLimit), qpu);
-      }
-	  if (!editingToken && akskAvailable && fv.generateAKSK) payload.generate_aksk = true;
-
+      if (values.quotaLimited) payload.remain_quota = toQuota(Number(values.creditLimit), qpu);
+      if (!editingToken && akskAvailable && values.generateAKSK) payload.generate_aksk = true;
       if (editingToken) {
         payload.id = editingToken.id;
         const res = await updateToken(payload);
-        if (res.data.success) {
-          notifyApiSuccess(t('operationSuccess'));
-          onClose();
-          onSuccess();
-        } else {
-          notifyApiError(res.data.message);
-        }
+        if (!res.data.success) { notifyApiError(res.data.message); return; }
+        notifyApiSuccess(t('operationSuccess'));
+        onClose(); onSuccess();
       } else {
         const res = await addToken(payload);
-        if (res.data.success) {
-          onClose();
-          if (res.data.data?.access_key && res.data.data?.secret_key) {
-            onAKSKCreated?.(res.data.data.access_key, res.data.data.secret_key, res.data.data.token_key);
-          } else {
-            const listRes = await getTokens({ p: 1, page_size: 1 });
-            if (listRes.data.success) {
-              const items = listRes.data.data?.items || [];
-              if (items.length > 0) {
-                const keyRes = await getTokenKey(items[0].id);
-                if (keyRes.data.success) {
-                  const rawKey = keyRes.data.data?.key || '';
-                  const fullKey = rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`;
-                  onCreated(fullKey);
-                }
-              }
+        if (!res.data.success) { notifyApiError(res.data.message); return; }
+        onClose();
+        if (res.data.data?.access_key && res.data.data?.secret_key) {
+          onAKSKCreated?.(res.data.data.access_key, res.data.data.secret_key, res.data.data.token_key);
+        } else {
+          const listRes = await getTokens({ p: 1, page_size: 1 });
+          const items = listRes.data.success ? listRes.data.data?.items ?? [] : [];
+          if (items.length) {
+            const keyRes = await getTokenKey(items[0].id);
+            if (keyRes.data.success) {
+              const rawKey = keyRes.data.data?.key || '';
+              onCreated(rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`);
             }
           }
-          onSuccess();
-        } else {
-          notifyApiError(res.data.message);
         }
+        onSuccess();
       }
-    } catch (err) {
-      notifyApiErrorFromErr(err, { fallbackKey: 'operationFailed' });
-    }
-    setSubmitting(false);
+    } catch (err) { notifyApiErrorFromErr(err, { fallbackKey: 'operationFailed' }); }
+    finally { submittingRef.current = false; setSubmitting(false); }
   };
 
-  const title = editingToken
-    ? `${t('edit')} ${editingToken.name}`
-    : t('createToken');
-
+  const formStyle = {
+    '--token-create-primary': themeToken.colorPrimary,
+    '--token-create-primary-soft': themeToken.colorPrimaryBg,
+    '--token-create-primary-border': themeToken.colorPrimaryBorder,
+  } as React.CSSProperties;
   return (
-    <FormDrawer
-      open={open}
-      title={title}
-      onClose={onClose}
-      onSubmit={() => void form.submit()}
-      loading={submitting}
-      destroyOnClose
-    >
-      <Form
-        form={form}
-        layout="vertical"
-        colon={false}
-        labelAlign="left"
-        validateTrigger={[]}
-        onFinish={(v) => void handleFinish(v)}
-      >
-        <Form.Item
-          name="name"
-          label={t('tokenName')}
-          rules={[{ required: true, whitespace: true, message: t('fieldRequired') }]}
-        >
-          <Input allowClear placeholder={t('tokenNamePlaceholder')} />
+    <FormDrawer open={open} title={editingToken ? t('apiKeyCreate.editTitle') : t('apiKeyCreate.title')}
+      width="min(1040px, 100vw)" onClose={() => { if (!submittingRef.current) onClose(); }}
+      onSubmit={() => void form.submit()} loading={submitting} destroyOnClose
+      submitText={editingToken ? t('saveChanges') : t('create')}
+      submitDisabled={!name.trim() || (restrictModels && !allowedModels.length)}>
+      <Form form={form} className="token-create-form" style={formStyle} disabled={submitting}
+        layout="vertical" colon={false} labelAlign="left" validateTrigger={[]}
+        onValuesChange={(changed) => {
+          if ('allowedModels' in changed || 'restrictModels' in changed) modelLimitsEditedRef.current = true;
+          if ('expirationMode' in changed || 'expirationDays' in changed) expiryEditedRef.current = true;
+        }} onFinish={(values) => void handleFinish(values)}>
+        <Form.Item name="name" label={<span className="token-create-name-label"><span>{t('name')}</span><span>{t('apiKeyCreate.nameLimit')}</span></span>}
+          rules={[{ required: true, whitespace: true, message: t('fieldRequired') }, { max: 50, message: t('apiKeyCreate.nameLimit') }]}>
+          <Input maxLength={50} allowClear placeholder={t('apiKeyCreate.namePlaceholder')} />
         </Form.Item>
 
-        <Form.Item
-          name="group"
-          label={t('group')}
-          rules={[{ required: true, message: t('fieldRequired') }]}
-        >
-          <Select
-            showSearch
-            optionFilterProp="label"
-            placeholder={t('selectGroup')}
-            loading={groupsLoading}
-            options={groupOptions}
-          />
-        </Form.Item>
+        <div className={`token-create-layout${restrictModels ? '' : ' token-create-layout--all'}`}>
+          <TokenModelLimitsFields open={open} disabled={submitting} />
+          <section className="token-create-security" aria-label={t('apiKeyCreate.security')}>
+            <div className="token-create-section-heading">{t('apiKeyCreate.security')}</div>
 
-        <Form.Item label={t('creditLimit')}>
-          <Form.Item name="unlimited" valuePropName="checked" noStyle>
-            <Checkbox>{t('unlimited')}</Checkbox>
-          </Form.Item>
-          {!unlimited && (
-            <Form.Item
-              name="creditLimit"
-              rules={[{ required: true, message: t('fieldRequired') }]}
-              style={{ marginTop: 8, marginBottom: 0 }}
-            >
-              <InputNumber
-                style={numberInputStyle}
-                min={0}
-                max={MAX_CREDIT_LIMIT}
-                precision={QUOTA_PRECISION}
-                step={QUOTA_STEP}
-                prefix={getCurrencySymbol()}
-                placeholder="0.00"
-              />
-            </Form.Item>
-          )}
-        </Form.Item>
-          {/* 暂时隐藏，默认不重置 */}
-        {/* <Form.Item name="resetPeriod" label={t('resetLimitEvery')}>
-          <Select allowClear={false} options={resetSelectOptions} />
-        </Form.Item> */}
+            <div className="token-create-setting-group">
+              <Form.Item name="expirationMode" label={t('apiKeyCreate.validity')} rules={[{ required: true }]}>
+                <Radio.Group options={[
+                  { value: 'never', label: t('apiKeyCreate.never') },
+                  { value: 'custom', label: t('apiKeyCreate.customExpiry') },
+                ]} />
+              </Form.Item>
+              {expirationMode === 'custom' && <Form.Item name="expirationDays" className="token-create-dependent"
+                rules={[{ required: true, message: t('fieldRequired') }]}
+                extra={<span className="token-create-hint">{t('apiKeyCreate.expiresAt', { time: new Date(expiryTimestamp * 1000).toLocaleString() })}</span>}>
+                <Select aria-label={t('apiKeyCreate.customExpiry')} options={expirationSelectOptions} />
+              </Form.Item>}
+            </div>
 
-        <Form.Item
-          name="expirationDays"
-          label={t('expiration')}
-          extra={
-            expiryPreview ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('keyWillExpireOn')}
-                :
-                {expiryPreview}
-              </Typography.Text>
-            ) : undefined
-          }
-        >
-          <Select allowClear={false} options={expirationSelectOptions} />
-        </Form.Item>
+            <div className="token-create-setting-group">
+              <Form.Item name="ipMode" label={t('apiKeyCreate.ipAccess')}>
+                <Radio.Group options={[
+                  { value: 'all', label: t('apiKeyCreate.allIPs') },
+                  { value: 'whitelist', label: t('apiKeyCreate.selectedIPs') },
+                ]} />
+              </Form.Item>
+              {ipMode === 'whitelist' && <Form.Item name="allowIps" className="token-create-dependent"
+                extra={t('tokenIpWhitelistHint')} validateTrigger="onBlur" rules={[{
+                  validator: async (_, value: string | undefined) => {
+                    if (!value?.trim()) throw new Error(t('apiKeyCreate.ipRequired'));
+                    const result = parseTokenIpWhitelist(value, editingToken?.allow_ips);
+                    if (!result.valid) throw new Error(t('tokenIpWhitelistInvalidLine', { line: result.line }));
+                  },
+                }]}>
+                <Input.TextArea aria-label={t('apiKeyCreate.selectedIPs')} allowClear autoSize={{ minRows: 3, maxRows: 6 }}
+                  placeholder={'203.0.113.10\n198.51.100.0/24'} />
+              </Form.Item>}
+            </div>
 
-        <Form.Item
-          name="isDefault"
-          label={t('tokenDefaultUse')}
-          valuePropName="checked"
-          extra={t('tokenDefaultUseHint')}
-        >
-          <Switch />
-        </Form.Item>
-        {!editingToken && akskAvailable && <Form.Item name="generateAKSK" valuePropName="checked">
-          <Checkbox>同时生成 AK/SK（凭据默认关闭，生成后可启用）</Checkbox>
-        </Form.Item>}
+            <div className="token-create-switch-card">
+              <div className="token-create-switch-row">
+                <div><label className="token-create-switch-title" htmlFor="quotaLimited">{t('apiKeyCreate.quotaControl')}</label>
+                  <span className="token-create-switch-description">{t('apiKeyCreate.quotaHint')}</span></div>
+                <Form.Item name="quotaLimited" valuePropName="checked" noStyle><Switch id="quotaLimited" aria-label={t('apiKeyCreate.quotaControl')} /></Form.Item>
+              </div>
+              {quotaLimited && <Form.Item name="creditLimit" className="token-create-quota-input"
+                rules={[{ required: true, message: t('fieldRequired') }]}>
+                <InputNumber aria-label={t('apiKeyCreate.quotaControl')} min={0} max={MAX_CREDIT_LIMIT} precision={4} step={0.01}
+                  prefix={getCurrencySymbol()} placeholder={t('apiKeyCreate.quotaPlaceholder')} />
+              </Form.Item>}
+            </div>
+            <div className="token-create-switch-card token-create-switch-row">
+              <div><label className="token-create-switch-title" htmlFor="isDefault">{t('apiKeyCreate.defaultKey')}</label>
+                <span className="token-create-switch-description">{t('tokenDefaultUseHint')}</span></div>
+              <Form.Item name="isDefault" valuePropName="checked" noStyle><Switch id="isDefault" aria-label={t('apiKeyCreate.defaultKey')} /></Form.Item>
+            </div>
+            {!editingToken && akskAvailable && <Form.Item name="generateAKSK" valuePropName="checked" className="token-create-aksk">
+              <Checkbox>{t('apiKeyCreate.generateAKSK')}</Checkbox>
+            </Form.Item>}
+          </section>
+        </div>
       </Form>
     </FormDrawer>
   );
