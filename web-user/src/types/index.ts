@@ -78,9 +78,6 @@ export interface Channel {
 }
 
 export interface Token {
-  allow_ips?: string;
-  model_limits_enabled?: boolean;
-  model_limits?: string;
   id: number;
   user_id: number;
   key: string;
