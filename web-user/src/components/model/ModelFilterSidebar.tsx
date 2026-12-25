@@ -1,5 +1,5 @@
 import { CloseOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Button, Spin, Typography } from 'antd';
+import { Button, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { CatalogFiltersDTO, CatalogListFilters } from '../../types/catalog';
 import { DEFAULT_CATALOG_LIST_FILTERS } from '../../types/catalog';
@@ -166,9 +166,6 @@ export function ModelFilterSidebar({
           onSelect={(key) => onChange({ ...value, group: key })}
           allLabel={t('modelPlaza.allGroups')}
         />
-        <Typography.Paragraph type="secondary" style={{ fontSize: 13, lineHeight: 1.6, marginTop: -8, marginBottom: 18 }}>
-          {t('modelPlaza.routingPricingHint')}
-        </Typography.Paragraph>
         <MultiTagGroup
           title={t('modelPlaza.filterCapability')}
           tags={filtersMeta.tags}
