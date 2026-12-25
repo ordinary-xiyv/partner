@@ -47,7 +47,7 @@ export default function LoginPage() {
       formTitle="登录伙伴后台"
       formSubtitle="请使用平台分配的商户编码登录"
       accountLabel="商户编码"
-      accountPlaceholder="请输入商户编码，如 self-operated"
+      accountPlaceholder="请输入商户编码"
       onSubmit={handleSubmit}
       footerNote="忘记密码请联系平台运营人员重置。"
       mockTip={
